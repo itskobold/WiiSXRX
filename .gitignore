@@ -2,6 +2,8 @@
 Gamecube/build/
 Gamecube/build_wii/
 Gamecube/build_gc/
+Gamecube/build_wii_prof/
+Gamecube/build_gc_prof/
 Gamecube/*.dol
 Gamecube/*.elf
 Gamecube/*.map

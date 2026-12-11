@@ -90,6 +90,8 @@ void DoBufferSwap(void)                                // SWAP BUFFERS
 
 	if (menuActive) return;
 
+	start_section(FLIP_SECTION);
+
 	//Uncomment the following line to render all of vmem on screen.
 	//Note: may break when PSX is in true color mode...
 	//x = 0; y = 0; iDX = 1024; iDY = 512;
@@ -144,6 +146,7 @@ void DoBufferSwap(void)                                // SWAP BUFFERS
 		if (iFlipW > iResX_Max) iFlipW = iResX_Max;
 		GX_Flip(iFlipW, iDY,(unsigned char *) Xpixels, iResX_Max*2);
 	}
+	end_section(FLIP_SECTION);
 //	GX_Flip(1024, iGPUHeight,(unsigned char *) psxVuw, 1024*2);
 }
 

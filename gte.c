@@ -22,6 +22,7 @@
 */
 
 #include "gte.h"
+#include "Gamecube/DEBUG.h"
 
 #ifdef GTE_DUMP
 #define G_OP(name,delay) fprintf(gteLog, "* : %08X : %02d : %s\n", psxRegs.code, delay, name);
@@ -229,30 +230,36 @@ __inline void MTC2(u32 value, int reg) {
 }
 
 void gteMFC2() {
+	PROFILE_COUNT(PROF_GTE_MOVE);
 	if (!_Rt_) return;
 	psxRegs.GPR.r[_Rt_] = MFC2(_Rd_);
 }
 
 void gteCFC2() {
+	PROFILE_COUNT(PROF_GTE_MOVE);
 	if (!_Rt_) return;
 	psxRegs.GPR.r[_Rt_] = psxRegs.CP2C.r[_Rd_];
 }
 
 void gteMTC2() {
+	PROFILE_COUNT(PROF_GTE_MOVE);
 	MTC2(psxRegs.GPR.r[_Rt_], _Rd_);
 }
 
 void gteCTC2() {
+	PROFILE_COUNT(PROF_GTE_MOVE);
 	psxRegs.CP2C.r[_Rd_] = psxRegs.GPR.r[_Rt_];
 }
 
 #define _oB_ (psxRegs.GPR.r[_Rs_] + _Imm_)
 
 void gteLWC2() {
+	PROFILE_COUNT(PROF_GTE_MOVE);
 	MTC2(psxMemRead32(_oB_), _Rt_);
 }
 
 void gteSWC2() {
+	PROFILE_COUNT(PROF_GTE_MOVE);
 	psxMemWrite32(_oB_, MFC2(_Rt_));
 }
 
@@ -485,6 +492,7 @@ printf("zero %x, %x\n", gteMAC0, gteIR0); \
 
 
 void gteRTPS() {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s64 FDSZ;
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
@@ -573,6 +581,7 @@ void gteRTPS() {
 }
 
 void gteRTPT() {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s64 FDSZ;
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
@@ -695,6 +704,7 @@ void gteRTPT() {
 }
 
 void gteMVMVA() {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s64 SSX, SSY, SSZ;
 
 #ifdef GTE_LOG
@@ -774,6 +784,7 @@ void gteMVMVA() {
 }
 
 void gteNCLIP() {
+	PROFILE_COUNT(PROF_GTE_OP);
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -814,6 +825,7 @@ void gteNCLIP() {
 }
 
 void gteAVSZ3() {
+	PROFILE_COUNT(PROF_GTE_OP);
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -855,6 +867,7 @@ void gteAVSZ3() {
 }
 
 void gteAVSZ4() {
+	PROFILE_COUNT(PROF_GTE_OP);
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -895,6 +908,7 @@ void gteAVSZ4() {
 }
 
 void gteSQR() {
+	PROFILE_COUNT(PROF_GTE_OP);
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -960,6 +974,7 @@ void gteSQR() {
 
 
 void gteNCCS()  {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s32 gte_LL1, gte_LL2, gte_LL3;
 	s32 gte_RRLT, gte_GGLT, gte_BBLT;
 
@@ -1037,6 +1052,7 @@ void gteNCCS()  {
 }
 
 void gteNCCT() {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s32 gte_LL1, gte_LL2, gte_LL3;
 	s32 gte_RRLT, gte_GGLT, gte_BBLT;
 
@@ -1179,6 +1195,7 @@ gte_BBLT= limA3U(gteBBK/4096.0f + (gteLB1/4096.0f*gte_LL1 + gteLB2/4096.0f*gte_L
 	gteMAC3 = (long)((gte_BB0 + (((s64)gteIR0 * F8limA3S(((s64)gteBFC << 8) - gte_BB0)) >> 12)) >> 8);
 
 void gteNCDS() {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s32 gte_LL1, gte_LL2, gte_LL3;
 	s32 gte_RRLT, gte_GGLT, gte_BBLT;
 	s32 gte_RR0, gte_GG0, gte_BB0;
@@ -1294,6 +1311,7 @@ void gteNCDS() {
 }
 
 void gteNCDT() {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s32 gte_LL1, gte_LL2, gte_LL3;
 	s32 gte_RRLT, gte_GGLT, gte_BBLT;
 	s32 gte_RR0, gte_GG0, gte_BB0;
@@ -1501,6 +1519,7 @@ void gteNCDT() {
 #define	gteD3	(*(short *)&gteR33)
 
 void gteOP() {
+	PROFILE_COUNT(PROF_GTE_OP);
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -1559,6 +1578,7 @@ void gteOP() {
 }
 
 void gteDCPL() {
+	PROFILE_COUNT(PROF_GTE_OP);
 //	unsigned long C,R,G,B;
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
@@ -1623,6 +1643,7 @@ void gteDCPL() {
 }
 
 void gteGPF() {
+	PROFILE_COUNT(PROF_GTE_OP);
 
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
@@ -1688,6 +1709,7 @@ void gteGPF() {
 }
 
 void gteGPL() {
+	PROFILE_COUNT(PROF_GTE_OP);
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -1757,6 +1779,7 @@ void gteGPL() {
 }
 
 void gteDPCS() {
+	PROFILE_COUNT(PROF_GTE_OP);
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -1837,6 +1860,7 @@ void gteDPCS() {
 }
 
 void gteDPCT() {
+	PROFILE_COUNT(PROF_GTE_OP);
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -1974,6 +1998,7 @@ void gteDPCT() {
 	gteMAC3 = FlimA3U(gteBBK + (GTE_SUM3(gteLB1,gte_LL1, gteLB2,gte_LL2, gteLB3,gte_LL3) >> 12));
 
 void gteNCS() {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s32 gte_LL1,gte_LL2,gte_LL3;
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
@@ -2054,6 +2079,7 @@ void gteNCS() {
 }
 
 void gteNCT() {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s32 gte_LL1,gte_LL2,gte_LL3;
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
@@ -2152,6 +2178,7 @@ void gteNCT() {
 }
 
 void gteCC() {
+	PROFILE_COUNT(PROF_GTE_OP);
 	s32 RR0,GG0,BB0;
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
@@ -2221,6 +2248,7 @@ void gteCC() {
 }
 
 void gteINTPL() { //test opcode
+	PROFILE_COUNT(PROF_GTE_OP);
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -2314,6 +2342,7 @@ void gteINTPL() { //test opcode
 }
 
 void gteCDP() { //test opcode
+	PROFILE_COUNT(PROF_GTE_OP);
 	s32 RR0,GG0,BB0;
 	s32 RIR1,GIR2,BIR3;
 #ifdef GTE_DUMP

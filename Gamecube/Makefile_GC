@@ -23,6 +23,14 @@ GPU = Soft
 #---------------------------------------------------------------------------------
 TARGET		:=	CubeSXRX
 BUILD		:=	build_gc
+
+# "make PROFILE=1" builds a profiling version (on-screen timings, turn on
+# "Show FPS") into its own build folder and CubeSXRX_prof.dol
+ifeq ($(PROFILE),1)
+TARGET		:=	CubeSXRX_prof
+BUILD		:=	build_gc_prof
+endif
+
 SOURCES		:=	. ../cdrmooby28/ ./gc_input/ ./libgui/ ./menu/ ./fileBrowser/ .. ../ppc/ ../Peops$(GPU)GPU/ ../franspu/
 
 DATA		:=	data  
@@ -36,6 +44,10 @@ INCLUDES	:=
 COMMON_FLAGS	= -g -flto -Ofast -fno-strict-aliasing -Wall $(MACHDEP) $(INCLUDE) -D__GAMECUBE__ -DHW_DOL -D__ppc__ \
 		  -D__GX__ -DEMBEDDED_FONTS \
 		  -DTHREADED_AUDIO -DRELEASE #-DSHOW_DEBUG -DPROFILE
+
+ifeq ($(PROFILE),1)
+COMMON_FLAGS	+= -DSHOW_DEBUG -DPROFILE
+endif
 
 CFLAGS		= -std=gnu11 -fcommon -fgnu89-inline $(COMMON_FLAGS)
 CXXFLAGS	= -std=gnu++14 $(COMMON_FLAGS)

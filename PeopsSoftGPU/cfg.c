@@ -348,6 +348,9 @@ void ReadConfig(void)
  dwCfgFixes=0;
  iUseFixes=0;
  iUseNoStretchBlt=1;
+ // FIXME: this runs from GPUopen on every game load and throws away the
+ // Dithering choice from the WiiSXRX menu (iUseDither, default 1 in
+ // GamecubeMain.cpp loadSettings) unless cfg/gpuPeopsSoftX.cfg exists.
  iUseDither=0;
  iShowFPS=0;
  bSSSPSXLimit=FALSE;

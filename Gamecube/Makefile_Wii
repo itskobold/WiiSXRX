@@ -23,6 +23,14 @@ GPU = Soft
 #---------------------------------------------------------------------------------
 TARGET		:=	WiiSXRX
 BUILD		:=	build_wii
+
+# "make PROFILE=1" builds a profiling version (on-screen timings, turn on
+# "Show FPS") into its own build folder and WiiSXRX_prof.dol
+ifeq ($(PROFILE),1)
+TARGET		:=	WiiSXRX_prof
+BUILD		:=	build_wii_prof
+endif
+
 SOURCES		:=	. ../cdrmooby28/ ./gc_input/ ./libgui/ ./menu/ ./fileBrowser/ .. ../ppc/ ../Peops$(GPU)GPU/ ../franspu/
 
 DATA		:=	data  
@@ -36,6 +44,10 @@ INCLUDES	:=
 COMMON_FLAGS	= -g -flto -Ofast -fno-strict-aliasing -Wall $(MACHDEP) $(INCLUDE) -D__GAMECUBE__ -DWII -DHW_RVL -D__ppc__ \
 		  -D__GX__ -DEMBEDDED_FONTS \
 		  -DTHREADED_AUDIO -D_GNU_SOURCE #-DRELEASE -DSHOW_DEBUG -DDEBUGON -DPROFILE -DPRINTGECKO
+
+ifeq ($(PROFILE),1)
+COMMON_FLAGS	+= -DSHOW_DEBUG -DPROFILE
+endif
 
 CFLAGS		= -std=gnu11 -fcommon -fgnu89-inline $(COMMON_FLAGS)
 CXXFLAGS	= -std=gnu++14 $(COMMON_FLAGS)

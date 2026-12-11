@@ -26,6 +26,7 @@
 #include "psxdma.h"
 #include "cdrom.h"
 #include "mdec.h"
+#include "Gamecube/DEBUG.h"
 
 R3000Acpu *psxCpu;
 psxRegisters psxRegs;
@@ -111,6 +112,7 @@ void psxException(u32 code, u32 bd) {
 }
 
 void psxBranchTest() {
+	PROFILE_COUNT(PROF_BRANCHTEST);
 	if ((psxRegs.cycle - psxNextsCounter) >= psxNextCounter)
 		psxRcntUpdate();
 

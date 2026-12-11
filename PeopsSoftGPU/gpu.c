@@ -1317,6 +1317,8 @@ void PEOPS_GPUwriteDataMem(unsigned long * pMem, int iSize)
 	DEBUG_print("close",DBG_SDGECKOCLOSE);
 #endif //PEOPS_SDLOG
 
+ start_section(GFX_SECTION);
+
  GPUIsBusy;
  GPUIsNotReadyForCommands;
 
@@ -1457,6 +1459,8 @@ ENDVRAM:
 
  GPUIsReadyForCommands;
  GPUIsIdle;
+
+ end_section(GFX_SECTION);
 }
 
 ////////////////////////////////////////////////////////////////////////

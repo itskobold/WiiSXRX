@@ -22,6 +22,7 @@
 */
 
 #include "cdrom.h"
+#include "Gamecube/DEBUG.h"
 
 /* CD-ROM magic numbers */
 #define CdlSync        0
@@ -160,7 +161,9 @@ void ReadTrack() {
 #ifdef CDR_LOG
 	CDR_LOG("ReadTrack() Log: KEY *** %x:%x:%x\n", cdr.Prev[0], cdr.Prev[1], cdr.Prev[2]);
 #endif
+	start_section(CDR_SECTION);
 	cdr.RErr = CDR_readTrack(cdr.Prev);
+	end_section(CDR_SECTION);
 }
 
 void AddIrqQueue(unsigned char irq, unsigned long ecycle) {

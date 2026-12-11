@@ -19,16 +19,42 @@
 #define write32(val) *(u32*)ppcPtr = val; ppcPtr+=4;
 #define write64(val) *(u64*)ppcPtr = val; ppcPtr+=8;
 
+/* Relative branch displacement from the current emit position, and whether
+ * it fits the 26 bit signed field of b/bl (+-32 MB). The recompiled code and
+ * the emulator are both in MEM1, so in practice it always does. */
+#define REL_OFFSET(DST) ((s32)((u32)(DST) - (u32)ppcPtr))
+#define REL_FITS(OFF)   ((OFF) >= -0x2000000 && (OFF) < 0x2000000)
+
+/* Call a C function. A direct bl is cheaper than an indirect bctrl. The
+ * offset is taken after ReleaseArgs(), which can emit code itself. */
 #define CALLFunc(FUNC) \
 { \
     u32 _func = (FUNC); \
+    s32 _off; \
     ReleaseArgs(); \
-    if ((_func & 0x1fffffc) == _func) { \
+    _off = REL_OFFSET(_func); \
+    if (REL_FITS(_off)) { \
+        INSTR = (0x48000001 | (_off & 0x3fffffc)); /* bl */ \
+    } else if ((_func & 0x1fffffc) == _func) { \
         BLA(_func); \
     } else { \
         LIW(0, _func); \
         MTCTR(0); \
         BCTRL(); \
+    } \
+}
+
+/* Jump (no link) to a C/asm address. */
+#define JUMPFunc(FUNC) \
+{ \
+    u32 _func = (FUNC); \
+    s32 _off = REL_OFFSET(_func); \
+    if (REL_FITS(_off)) { \
+        INSTR = (0x48000000 | (_off & 0x3fffffc)); /* b */ \
+    } else { \
+        LIW(0, _func); \
+        MTCTR(0); \
+        BCTR(); \
     } \
 }
 

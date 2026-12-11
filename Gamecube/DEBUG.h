@@ -22,14 +22,11 @@
 #define DBG_CDR2  11
 #define DBG_CDR3  12
 #define DBG_CDR4  13
-#define DBG_PROFILE_IDLE 14
-#define DBG_PROFILE_GFX 15
-#define DBG_PROFILE_AUDIO 16
-#define DBG_PROFILE_TLB 17
-#define DBG_PROFILE_FP 18
-#define DBG_PROFILE_COMP 19
-#define DBG_PROFILE_INTERP 20
-#define DBG_PROFILE_TRAMP 21
+#define DBG_PROFILE_TIME1 14   // profiler output (PROFILE builds), 5 lines
+#define DBG_PROFILE_TIME2 15
+#define DBG_PROFILE_RATE1 16
+#define DBG_PROFILE_RATE2 17
+#define DBG_PROFILE_RATE3 18
 #define DBG_STATSBASE 12 // ALL stats print from this line onwards
 #define DBG_SDGECKOAPPEND 0xFB
 #define DBG_SDGECKOOPEN 0xFC
@@ -38,29 +35,43 @@
 #define DBG_USBGECKO 0xFF
 
 // profiling
+// Build with "make Wii PROFILE=1" (or GC) and turn on "Show FPS" to see the
+// numbers on screen. Times are exclusive: when a section starts inside
+// another one, the outer section is paused, so the percentages add up and
+// "core" (CPU, GTE, memory and I/O emulation) is what is left over.
 
-#define GFX_SECTION 1
-#define AUDIO_SECTION 2
-#define COMPILER_SECTION 3
-#define IDLE_SECTION 4
-#define TLB_SECTION 5
-#define FP_SECTION 6
-#define INTERP_SECTION 7
-#define TRAMP_SECTION 8
-#define FUNCS_SECTION 9
-#define NUM_SECTIONS 9
+#define GFX_SECTION 1       // GPU command processing / software rasteriser
+#define AUDIO_SECTION 2     // SPU mixing
+#define COMPILER_SECTION 3  // dynarec block compilation
+#define IDLE_SECTION 4      // frame limiter waiting
+#define FLIP_SECTION 5      // copying the finished frame to the TV
+#define CDR_SECTION 6       // reading the CD image
+#define NUM_SECTIONS 6
+
+// event counters, shown per second
+#define PROF_DISPATCH 0     // recompiled blocks entered from C (execute())
+#define PROF_COMPILE 1      // blocks compiled
+#define PROF_BRANCHTEST 2   // psxBranchTest() calls
+#define PROF_MEMREAD 3      // psxMemRead8/16/32 calls
+#define PROF_MEMWRITE 4     // psxMemWrite8/16/32 calls
+#define PROF_GTE_MOVE 5     // MFC2/MTC2/CFC2/CTC2/LWC2/SWC2
+#define PROF_GTE_OP 6       // GTE commands (RTPS, NCLIP, ...)
+#define NUM_COUNTERS 7
 
 #ifdef PROFILE
 
 void start_section(int section_type);
 void end_section(int section_type);
 void refresh_stat();
+extern unsigned int prof_counters[NUM_COUNTERS];
+#define PROFILE_COUNT(c) (prof_counters[c]++)
 
 #else
 
 #define start_section(a)
 #define end_section(a)
 #define refresh_stat()
+#define PROFILE_COUNT(c)
 
 #endif
 

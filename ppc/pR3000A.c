@@ -36,7 +36,7 @@
 /* variable declarations */
 static u32 psxRecLUT[0x010000];
 static char recMem[RECMEM_SIZE] __attribute__((aligned(32)));	/* the recompiled blocks will be here */
-static char recRAM[0x200000] __attribute__((aligned(32)));	/* and the ptr to the blocks here */
+char recRAM[0x200000] __attribute__((aligned(32)));	/* and the ptr to the blocks here (psxmem.c clears entries) */
 static char recROM[0x080000] __attribute__((aligned(32)));	/* and here */
 
 static u32 pc;			/* recompiler pc */
@@ -652,9 +652,7 @@ static void Return()
 {
 	iFlushRegs(0);
 	FlushAllHWReg();
-	LIW(0, (u32)returnPC);
-	MTLR(0);
-	BLR();
+	JUMPFunc((u32)returnPC); // returnPC doesn't use LR: it reloads it from the stack
 
 }
 
@@ -1076,8 +1074,11 @@ __inline static void execute() {
 	/*if (p != NULL)*/ recFunc = (void (**)()) (u32)p;
 	/*else { recError(); return; }*/
 
+	PROFILE_COUNT(PROF_DISPATCH);
 	if (*recFunc == 0) {
+		start_section(COMPILER_SECTION);
 		recRecompile();
+		end_section(COMPILER_SECTION);
 	}
 	if (*recFunc == 0) {
 		recError();
@@ -2880,6 +2881,7 @@ static void recRecompile() {
 	u32 *ptr;
 	int i;
 	
+	PROFILE_COUNT(PROF_COMPILE);
 	cop2readypc = 0;
 	idlecyclecount = 0;
 

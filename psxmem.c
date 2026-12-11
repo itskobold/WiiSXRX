@@ -51,6 +51,7 @@
 #include "Gamecube/fileBrowser/fileBrowser-CARD.h"
 #include "Gamecube/fileBrowser/fileBrowser-DVD.h"
 #include "Gamecube/wiiSXconfig.h"
+#include "Gamecube/DEBUG.h"
 
 extern void SysMessage(char *fmt, ...);
 
@@ -118,6 +119,15 @@ static inline int psxMemIsRam(u32 mem) {
 	return (t < 0x0080) || (t >= 0x8000 && t < 0x8080) || (t >= 0xa000 && t < 0xa080);
 }
 
+/* Drop the recompiled block that starts at this RAM word, if any. Same as
+ * psxCpu->Clear(mem & ~3, 1) for a RAM address, without the indirect call
+ * and the range checks of recClear(). Harmless when the interpreter is
+ * running: an empty recRAM entry only means "not compiled yet". */
+extern char recRAM[0x200000];
+static inline void psxMemClearRamWord(u32 mem) {
+	*(u32 *)&recRAM[mem & 0x1ffffc] = 0;
+}
+
 static u32 psxMemAvailPtr(const u8 *p, int write) {
 	const u8 *m = (const u8 *)psxM;
 	const u8 *pp = (const u8 *)psxP;
@@ -179,6 +189,7 @@ void psxMemShutdown() {
 }
 
 u8 psxMemRead8(u32 mem) {
+	PROFILE_COUNT(PROF_MEMREAD);
 	u32 t;
 
 	t = mem >> 16;
@@ -203,6 +214,7 @@ u8 psxMemRead8(u32 mem) {
 }
 
 u16 psxMemRead16(u32 mem) {
+	PROFILE_COUNT(PROF_MEMREAD);
 	u32 t;
 
 	t = mem >> 16;
@@ -227,6 +239,7 @@ u16 psxMemRead16(u32 mem) {
 }
 
 u32 psxMemRead32(u32 mem) {
+	PROFILE_COUNT(PROF_MEMREAD);
 	u32 t;
 
 	t = mem >> 16;
@@ -251,6 +264,7 @@ u32 psxMemRead32(u32 mem) {
 }
 
 void psxMemWrite8(u32 mem, u8 value) {
+	PROFILE_COUNT(PROF_MEMWRITE);
 	u32 t;
 
 	t = mem >> 16;
@@ -266,7 +280,7 @@ void psxMemWrite8(u32 mem, u8 value) {
 		if (p != NULL) {
 			*(u8  *)(p + (mem & 0xffff)) = value;
 #ifdef PSXREC
-			if (psxMemIsRam(mem)) psxCpu->Clear((mem&(~3)), 1);
+			if (psxMemIsRam(mem)) psxMemClearRamWord(mem);
 #endif
 		} else {
 #ifdef PSXMEM_LOG
@@ -277,6 +291,7 @@ void psxMemWrite8(u32 mem, u8 value) {
 }
 
 void psxMemWrite16(u32 mem, u16 value) {
+	PROFILE_COUNT(PROF_MEMWRITE);
 	u32 t;
 
 	t = mem >> 16;
@@ -292,7 +307,7 @@ void psxMemWrite16(u32 mem, u16 value) {
 		if (p != NULL) {
 			*(u16 *)(p + (mem & 0xffff)) = SWAPu16(value);
 #ifdef PSXREC
-			if (psxMemIsRam(mem)) psxCpu->Clear((mem&(~3)), 1);
+			if (psxMemIsRam(mem)) psxMemClearRamWord(mem);
 #endif
 		} else {
 #ifdef PSXMEM_LOG
@@ -303,6 +318,7 @@ void psxMemWrite16(u32 mem, u16 value) {
 }
 
 void psxMemWrite32(u32 mem, u32 value) {
+	PROFILE_COUNT(PROF_MEMWRITE);
 	u32 t;
 
 //	if ((mem&0x1fffff) == 0x71E18 || value == 0x48088800) SysPrintf("t2fix!!\n");
@@ -319,13 +335,13 @@ void psxMemWrite32(u32 mem, u32 value) {
 		if (p != NULL) {
 			*(u32 *)(p + (mem & 0xffff)) = SWAPu32(value);
 #ifdef PSXREC
-			if (psxMemIsRam(mem)) psxCpu->Clear((mem&(~3)), 1);
+			if (psxMemIsRam(mem)) psxMemClearRamWord(mem);
 #endif
 		} else {
 			if (mem != 0xfffe0130) {
 #ifdef PSXREC
 				if (!writeok && psxMemIsRam(mem))
-					psxCpu->Clear((mem&(~3)), 1);
+					psxMemClearRamWord(mem);
 #endif
 
 #ifdef PSXMEM_LOG
