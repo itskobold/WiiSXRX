@@ -16,8 +16,8 @@ dist: ../WiiSXRX.dol clean
 		wiisxrx/bios \
 		wiisxrx/saves \
 		wiisxrx/savestates \
-		wiisxrx/isos
-	@zip -r ../../WiiSXRX-$(VERSION).zip wiisxrx apps README
+		ROMS/PS1
+	@zip -r ../../WiiSXRX-$(VERSION).zip wiisxrx ROMS apps README
  
 clean:
 	@$(ECHO) "Cleaning..."

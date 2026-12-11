@@ -64,7 +64,7 @@ static volatile char usbMounted = 0;
 static volatile char usbNeedsUnmount = 0;
 
 fileBrowser_file topLevel_libfat_Default =
-	{ "sd:/wiisxrx/isos", // file name
+	{ "sd:/ROMS/PS1", // file name
 	  0, // sector
 	  0, // offset
 	  0, // size
@@ -72,7 +72,7 @@ fileBrowser_file topLevel_libfat_Default =
 	 };
 
 fileBrowser_file topLevel_libfat_USB =
-	{ "usb:/wiisxrx/isos", // file name
+	{ "usb:/ROMS/PS1", // file name
 	  0, // sector
 	  0, // offset
 	  0, // size

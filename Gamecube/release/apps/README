@@ -10,7 +10,7 @@ LICENSE:
 QUICK USAGE:
  * Games can be .bin + .cue (Make sure .cue contains _relative_ directory!), a single .bin, .img, or .iso format
  * To install: Extract the contents of WiiSXRX.zip to the root of your SD card
- * For SD/USB: Put games (.bin + .cue or other formats) in the directory named /WiiSXRX/isos,
+ * For SD/USB: Put games (.bin + .cue or other formats) in the directory named /ROMS/PS1,
     All Memory Cards will automatically be placed in /WiiSXRX/saves
 	All Savestates will automatically be placed in /WiiSXRX/savestates
  * For DVD media: games may be anywhere on the disc (requires DVDxV2 on Wii)
