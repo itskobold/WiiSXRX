@@ -139,8 +139,12 @@ void Func_LoadFromSD()
 
 	if(Autoboot)
 	{
-		strncpy(isoFile_topLevel->name, AutobootPath, sizeof(isoFile_topLevel->name));
-		fileBrowserFrame_OpenDirectory(isoFile_topLevel);
+		// browse a copy: the device's top level directory stays as it is
+		static fileBrowser_file autobootDir;
+		memcpy(&autobootDir, isoFile_topLevel, sizeof(autobootDir));
+		strncpy(autobootDir.name, AutobootPath, sizeof(autobootDir.name) - 1);
+		autobootDir.name[sizeof(autobootDir.name) - 1] = '\0';
+		fileBrowserFrame_OpenDirectory(&autobootDir);
 	}
 	else
 	{
@@ -186,8 +190,12 @@ void Func_LoadFromUSB()
 	
 	if(Autoboot)
 	{
-		strncpy(isoFile_topLevel->name, AutobootPath, sizeof(isoFile_topLevel->name));
-		fileBrowserFrame_OpenDirectory(isoFile_topLevel);
+		// browse a copy: the device's top level directory stays as it is
+		static fileBrowser_file autobootDir;
+		memcpy(&autobootDir, isoFile_topLevel, sizeof(autobootDir));
+		strncpy(autobootDir.name, AutobootPath, sizeof(autobootDir.name) - 1);
+		autobootDir.name[sizeof(autobootDir.name) - 1] = '\0';
+		fileBrowserFrame_OpenDirectory(&autobootDir);
 	}
 	else
 	{

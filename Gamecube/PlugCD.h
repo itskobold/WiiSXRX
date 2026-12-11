@@ -59,7 +59,7 @@ void CDDAclose(void);
 void openCue(fileBrowser_file* file);
 void openBin(fileBrowser_file* file);
 void openIso(fileBrowser_file* filename);
-char getNumTracks();
+int getNumTracks();
 void seekSector(unsigned long addr);
 unsigned char* getSector();
 void newCD(fileBrowser_file* filename);
@@ -71,13 +71,13 @@ void readit(unsigned long addr);
    a[1] = 0;\
    a[0] = 0;\
    a[2] = l[2] - r[2];\
-   if ((char)a[2] < 0)\
+   if ((signed char)a[2] < 0)\
    {\
       a[2] += 75;\
       a[1] -= 1;\
    }\
    a[1] += l[1] - r[1];\
-   if ((char)a[1] < 0)\
+   if ((signed char)a[1] < 0)\
    {\
       a[1] += 60;\
       a[0] -= 1;\
@@ -86,12 +86,12 @@ void readit(unsigned long addr);
 
 // converts a time like 17:61:00  to 18:01:00
 #define normalizeTime(c)\
-   while(c[2] > 75)\
+   while(c[2] >= 75)\
    {\
       c[2] -= 75;\
       c[1] += 1;\
    }\
-   while(c[1] > 60)\
+   while(c[1] >= 60)\
    {\
       c[1] -= 60;\
       c[0] += 1;\

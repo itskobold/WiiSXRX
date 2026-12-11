@@ -1,46 +1,63 @@
 #include "franspu.h"
 
+/* SPU RAM is 512 KB; the transfer address wraps around inside it and
+ * is always kept even and in range before it's used. */
+#define SPU_RAM_SIZE 0x80000
+
 // READ DMA (one value)
 unsigned short  FRAN_SPU_readDMA(void)
 {
- 	unsigned short s=LE2HOST16(spuMem[spuAddr>>1]);
+	unsigned short s;
+	spuAddr &= (SPU_RAM_SIZE - 2);
+ 	s=LE2HOST16(spuMem[spuAddr>>1]);
  	spuAddr+=2;
- 	if(spuAddr>=0x80000) spuAddr=0;
+ 	if(spuAddr>=SPU_RAM_SIZE) spuAddr=0;
  	return s;
 }
 
 // READ DMA (many values)
 void  FRAN_SPU_readDMAMem(unsigned short * pusPSXMem,int iSize)
 {
-	if (spuAddr+(iSize<<1)>=0x80000)
- 	{
- 		memcpy(pusPSXMem,&spuMem[spuAddr>>1],0x7ffff-spuAddr+1);
-		memcpy(pusPSXMem+(0x7ffff-spuAddr+1),spuMem,(iSize<<1)-(0x7ffff-spuAddr+1));
-		spuAddr=(iSize<<1)-(0x7ffff-spuAddr+1);
-	} else {
-		memcpy(pusPSXMem,&spuMem[spuAddr>>1],iSize<<1);
-		spuAddr+=(iSize<<1);	
+	unsigned long bytes;
+
+	if (pusPSXMem == NULL || iSize <= 0) return;
+	bytes = (unsigned long)iSize << 1;
+	spuAddr &= (SPU_RAM_SIZE - 2);
+	while (bytes > 0)
+	{
+		unsigned long chunk = SPU_RAM_SIZE - spuAddr;
+		if (chunk > bytes) chunk = bytes;
+		memcpy(pusPSXMem, &spuMem[spuAddr>>1], chunk);
+		pusPSXMem += chunk >> 1;
+		bytes -= chunk;
+		spuAddr = (spuAddr + chunk) & (SPU_RAM_SIZE - 2);
 	}
 }
 
 // WRITE DMA (one value)
 void  FRAN_SPU_writeDMA(unsigned short val)
 {
+	spuAddr &= (SPU_RAM_SIZE - 2);
  	spuMem[spuAddr>>1] = HOST2LE16(val);
  	spuAddr+=2;              
- 	if(spuAddr>=0x80000) spuAddr=0;
+ 	if(spuAddr>=SPU_RAM_SIZE) spuAddr=0;
 }
 
 // WRITE DMA (many values)
 void  FRAN_SPU_writeDMAMem(unsigned short * pusPSXMem,int iSize)
 {
-	if (spuAddr+(iSize<<1)>0x7ffff)
+	unsigned long bytes;
+
+	if (pusPSXMem == NULL || iSize <= 0) return;
+	bytes = (unsigned long)iSize << 1;
+	spuAddr &= (SPU_RAM_SIZE - 2);
+	while (bytes > 0)
 	{
- 		memcpy(&spuMem[spuAddr>>1],pusPSXMem,0x7ffff-spuAddr+1);
-		memcpy(spuMem,pusPSXMem+(0x7ffff-spuAddr+1),(iSize<<1)-(0x7ffff-spuAddr+1));
-		spuAddr=(iSize<<1)-(0x7ffff-spuAddr+1);
-  	} else {
-  		memcpy(&spuMem[spuAddr>>1],pusPSXMem,iSize<<1);
-  		spuAddr+=(iSize<<1);	
-  	}
+		unsigned long chunk = SPU_RAM_SIZE - spuAddr;
+		if (chunk > bytes) chunk = bytes;
+		memcpy(&spuMem[spuAddr>>1], pusPSXMem, chunk);
+		pusPSXMem += chunk >> 1;
+		bytes -= chunk;
+		spuAddr = (spuAddr + chunk) & (SPU_RAM_SIZE - 2);
+	}
 }

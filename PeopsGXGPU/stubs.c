@@ -35,7 +35,7 @@ int            iShowFPS;
 int            iFastFwd;
 int            iDebugMode;
 int            iFVDisplay;
-PSXPoint_t     ptCursorPoint[];
+PSXPoint_t     ptCursorPoint[8];
 unsigned short usCursorActive;
 
 // prim.c

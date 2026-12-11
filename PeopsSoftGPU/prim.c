@@ -146,7 +146,7 @@ __inline void UpdateGlobalTP(unsigned short gdata)
   }
  else  
   {
-   if(gdata&200) iDither=iUseDither; else iDither=0;
+   if(gdata&0x200) iDither=iUseDither; else iDither=0;  // bit 9: dither
   }
 
  GlobalTextTP = (gdata >> 7) & 0x3;                    // tex mode (4,8,15)
@@ -579,8 +579,9 @@ void primLoadImage(unsigned char * baseAddr)
 
  VRAMWrite.x      = GETLEs16(&sgpuData[2])&0x3ff;
  VRAMWrite.y      = GETLEs16(&sgpuData[3])&0x1ff;
- VRAMWrite.Width  = GETLEs16(&sgpuData[4]);
- VRAMWrite.Height = GETLEs16(&sgpuData[5]);
+ // sizes wrap like the hardware's: 0 means 1024 x 512
+ VRAMWrite.Width  = ((GETLE16(&sgpuData[4]) - 1) & 0x3ff) + 1;
+ VRAMWrite.Height = ((GETLE16(&sgpuData[5]) - 1) & 0x1ff) + 1;
 
  DataWriteMode = DR_VRAMTRANSFER;
 
@@ -599,8 +600,9 @@ void primStoreImage(unsigned char * baseAddr)
 
  VRAMRead.x      = GETLEs16(&sgpuData[2])&0x03ff;
  VRAMRead.y      = GETLEs16(&sgpuData[3])&0x01ff;
- VRAMRead.Width  = GETLEs16(&sgpuData[4]);
- VRAMRead.Height = GETLEs16(&sgpuData[5]);
+ // sizes wrap like the hardware's: 0 means 1024 x 512
+ VRAMRead.Width  = ((GETLE16(&sgpuData[4]) - 1) & 0x3ff) + 1;
+ VRAMRead.Height = ((GETLE16(&sgpuData[5]) - 1) & 0x1ff) + 1;
 
  VRAMRead.ImagePtr = psxVuw + (VRAMRead.y<<10) + VRAMRead.x;
  VRAMRead.RowsRemaining = VRAMRead.Width;
@@ -620,15 +622,16 @@ void primBlkFill(unsigned char * baseAddr)
  unsigned long *gpuData = ((unsigned long *) baseAddr);
  short *sgpuData = ((short *) baseAddr);
          
- short sX = GETLEs16(&sgpuData[2]);
- short sY = GETLEs16(&sgpuData[3]);
+ // position and size are masked like the hardware does
+ short sX = GETLEs16(&sgpuData[2]) & 0x3f0;
+ short sY = GETLEs16(&sgpuData[3]) & 0x1ff;
  short sW = GETLEs16(&sgpuData[4]) & 0x3ff;
- short sH = GETLEs16(&sgpuData[5]) & 0x3ff;
+ short sH = GETLEs16(&sgpuData[5]) & 0x1ff;
 
  sW = (sW+15) & ~15;
 
  // Increase H & W if they are one short of full values, because they never can be full values
- if (sH >= 1023) sH=1024;
+ if (sH >= 511) sH=512;
  if (sW >= 1023) sW=1024; 
 
  // x and y of end pos
@@ -654,8 +657,9 @@ void primMoveImage(unsigned char * baseAddr)
  imageY0 = GETLEs16(&sgpuData[3])&0x01ff;
  imageX1 = GETLEs16(&sgpuData[4])&0x03ff;
  imageY1 = GETLEs16(&sgpuData[5])&0x01ff;
- imageSX = GETLEs16(&sgpuData[6]);
- imageSY = GETLEs16(&sgpuData[7]);
+ // sizes wrap like the hardware's: 0 means 1024 x 512
+ imageSX = ((GETLE16((unsigned short *)&sgpuData[6]) - 1) & 0x3ff) + 1;
+ imageSY = ((GETLE16((unsigned short *)&sgpuData[7]) - 1) & 0x1ff) + 1;
 
  if((imageX0 == imageX1) && (imageY0 == imageY1)) return; 
  if(imageSX<=0)  return;
@@ -940,6 +944,15 @@ void primSprtSRest(unsigned char * baseAddr,unsigned short type)
  short tX = baseAddr[8];
  short tY = baseAddr[9];
 
+ // sign-extend the position before the texture-wrap offset is added,
+ // so a part pushed past 1023 isn't wrapped to a negative position
+ if(!(dwActFixes&8))
+  {
+   lx0 = sX; ly0 = sY;
+   AdjustCoord1();
+   sX = lx0; sY = ly0;
+  }
+
  switch(type)
   {
    case 1:
@@ -995,8 +1008,6 @@ void primSprtSRest(unsigned char * baseAddr,unsigned short type)
 
  lx0 = sX;
  ly0 = sY;
-
- if(!(dwActFixes&8)) AdjustCoord1();
 
  DrawSoftwareSprite(baseAddr,sW,sH,tX,tY);
 
@@ -1337,7 +1348,7 @@ void primPolyF3(unsigned char *baseAddr)
 void primLineGSkip(unsigned char *baseAddr)
 {    
  unsigned long *gpuData = ((unsigned long *) baseAddr);
- int iMax=255;
+ int iMax=253; // the packet holds gpuData[0..254]
  int i=2;
 
  ly1 = (short)((GETLE32(&gpuData[1])>>16) & 0xffff);
@@ -1359,7 +1370,7 @@ void primLineGSkip(unsigned char *baseAddr)
 void primLineGEx(unsigned char *baseAddr)
 {    
  unsigned long *gpuData = ((unsigned long *) baseAddr);
- int iMax=255;
+ int iMax=253; // the packet holds gpuData[0..254]
  unsigned long lc1;
  short slx1,sly1;int i=2;BOOL bDraw=TRUE;
 
@@ -1372,7 +1383,7 @@ void primLineGEx(unsigned char *baseAddr)
    sly1=(short)(((int)sly1<<SIGNSHIFT)>>SIGNSHIFT);
   }
 
- lc1 = gpuData[0] & 0xffffff;
+ lc1 = GETLE32(&gpuData[0]) & 0xffffff;
 
  DrawSemiTrans = (SEMITRANSBIT(GETLE32(&gpuData[0]))) ? TRUE : FALSE;
 
@@ -1396,7 +1407,7 @@ void primLineGEx(unsigned char *baseAddr)
      if(CheckCoordL(slx0,sly0,slx1,sly1)) bDraw=FALSE; else bDraw=TRUE;
     }
 
-   if ((lx0 != lx1) || (ly0 != ly1))
+   if ((slx0 != slx1) || (sly0 != sly1))   // skip empty segments
     {
      ly0=sly0;
      lx0=slx0;
@@ -1449,7 +1460,7 @@ void primLineG2(unsigned char *baseAddr)
 void primLineFSkip(unsigned char *baseAddr)
 {
  unsigned long *gpuData = ((unsigned long *) baseAddr);
- int i=2,iMax=255;
+ int i=2,iMax=253; // the packet holds gpuData[0..253]
 
  ly1 = (short)((GETLE32(&gpuData[1])>>16) & 0xffff);
  lx1 = (short)(GETLE32(&gpuData[1]) & 0xffff);
@@ -1472,7 +1483,7 @@ void primLineFEx(unsigned char *baseAddr)
  int iMax;
  short slx1,sly1;int i=2;BOOL bDraw=TRUE;
 
- iMax=255;
+ iMax=253; // the packet holds gpuData[0..253]
 
  sly1 = (short)((GETLE32(&gpuData[1])>>16) & 0xffff);
  slx1 = (short)(GETLE32(&gpuData[1]) & 0xffff);

@@ -67,7 +67,7 @@ static void drawChar24(char *ptr, int lPitch, char c, int mw, int mh, int mode) 
 		for (x=0; x<w; x++) {
 			optr[x*3] = 0;
 			if (fptr[x]) optr[x*3+1] = 0xff;
-			else optr[x+1] = 0;
+			else optr[x*3+1] = 0;
 			optr[x*3+2] = 0;
 		}
 	}

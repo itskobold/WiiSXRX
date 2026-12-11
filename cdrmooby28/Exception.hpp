@@ -51,6 +51,9 @@ inline std::ostream& operator<<(std::ostream& o, const Exception& m)
    return o;
 }
 
-#define THROW(e) e.setLine(__LINE__); e.setFile(__FILE__); moobyMessage(e.text().c_str()); throw(e);
+// evaluates e once and behaves as a single statement
+#define THROW(e) do { Exception __thrown(e); __thrown.setLine(__LINE__); \
+   __thrown.setFile(__FILE__); moobyMessage(__thrown.text().c_str()); \
+   throw __thrown; } while (0)
 
 #endif

@@ -33,6 +33,7 @@ Graphics::Graphics(GXRModeObj *rmode)
 		: vmode(rmode),
 		  which_fb(0),
 		  first_frame(true),
+		  gpfifo(NULL),
 		  depth(1.0f),
 		  transparency(1.0f),
 		  viewportWidth(640.0f),
@@ -100,6 +101,13 @@ Graphics::Graphics(GXRModeObj *rmode)
 
 Graphics::~Graphics()
 {
+	if (gpfifo)
+	{
+		// stop the GPU reading the FIFO before its memory is released
+		GX_AbortFrame();
+		free(gpfifo);
+		gpfifo = NULL;
+	}
 }
 
 void Graphics::init()
@@ -107,10 +115,10 @@ void Graphics::init()
 
 	f32 yscale;
 	u32 xfbHeight;
-	void *gpfifo = NULL;
 	GXColor background = {0, 0, 0, 0xff};
 
-	gpfifo = memalign(32,DEFAULT_FIFO_SIZE);
+	if (!gpfifo)
+		gpfifo = memalign(32,DEFAULT_FIFO_SIZE);
 	memset(gpfifo,0,DEFAULT_FIFO_SIZE);
 	GX_Init(gpfifo,DEFAULT_FIFO_SIZE);
 	GX_SetCopyClear(background, GX_MAX_Z24);
@@ -293,7 +301,8 @@ void Graphics::setColor(GXColor* color)
 
 void Graphics::drawRect(int x, int y, int width, int height)
 {
-	GX_Begin(GX_LINESTRIP, GX_VTXFMT0, 4);
+	// 5 points: back to the first corner to draw the left edge too
+	GX_Begin(GX_LINESTRIP, GX_VTXFMT0, 5);
 		GX_Position3f32((float) x,(float) y, depth );
 		GX_Color4u8(appliedColor[0].r, appliedColor[0].g, appliedColor[0].b, appliedColor[0].a);
 		GX_TexCoord2f32(0.0f,0.0f);
@@ -305,6 +314,9 @@ void Graphics::drawRect(int x, int y, int width, int height)
 		GX_TexCoord2f32(0.0f,0.0f);
 		GX_Position3f32((float) x,(float) (y+height), depth );
 		GX_Color4u8(appliedColor[3].r, appliedColor[3].g, appliedColor[3].b, appliedColor[3].a);
+		GX_TexCoord2f32(0.0f,0.0f);
+		GX_Position3f32((float) x,(float) y, depth );
+		GX_Color4u8(appliedColor[0].r, appliedColor[0].g, appliedColor[0].b, appliedColor[0].a);
 		GX_TexCoord2f32(0.0f,0.0f);
 	GX_End();
 }
@@ -410,10 +422,11 @@ void Graphics::pushDepth(float d)
 
 void Graphics::popDepth()
 {
-	depthStack.pop();
-	if(depthStack.size() != 0)
+	// restore the depth saved by the matching pushDepth()
+	if(!depthStack.empty())
 	{
 		setDepth(depthStack.top());
+		depthStack.pop();
 	}
 	else
 	{
@@ -463,10 +476,11 @@ void Graphics::pushTransparency(float f)
 
 void Graphics::popTransparency()
 {
-	transparencyStack.pop();
-	if(transparencyStack.size() != 0)
+	// restore the transparency saved by the matching pushTransparency()
+	if(!transparencyStack.empty())
 	{
 		setTransparency(transparencyStack.top());
+		transparencyStack.pop();
 	}
 	else
 	{

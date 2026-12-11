@@ -148,7 +148,7 @@ public:
       throw(Exception);
    virtual void seek(const CDTime& cdt)
       throw(Exception);
-   virtual ~SUBSubchannelData() {}
+   virtual ~SUBSubchannelData();
 private:
    fileBrowser_file *filePtr;
 

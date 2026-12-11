@@ -17,7 +17,6 @@ using namespace std;
 
 extern std::string programName;
 
-static sem_t audioReady;
 #define REPEATALL 0
 #define REPEATONE 1
 #define PLAYONE   2
@@ -40,16 +39,17 @@ int CDDACallbackRepeat(  void *inputBuffer, void *outputBuffer,
    data->theCD->seek(data->CDDAPos);
    short* buffer = (short*)data->theCD->getBuffer();
    
-   buffer += data->frameOffset;
+      // frameOffset counts bytes, buffer is in 16-bit samples
+   buffer += data->frameOffset / sizeof(short);
 
    float volume = data->volume;
 
       // buffer the data
    for( i=0; i<framesPerBuffer; i++ )
    {
-    /* Stereo channels are interleaved. */
-      *out++ = (short)(*buffer++ * volume);              /* left */
-      *out++ = (short)(*buffer++ * volume);             /* right */
+    /* Stereo channels are interleaved, little endian on the disc. */
+      *out++ = (short)((short)__builtin_bswap16(*buffer++) * volume);   /* left */
+      *out++ = (short)((short)__builtin_bswap16(*buffer++) * volume);   /* right */
       data->frameOffset += 4;
 
          // at the end of a frame, get the next one
@@ -94,16 +94,17 @@ int CDDACallbackOneTrackStop(  void *inputBuffer, void *outputBuffer,
       buffer = (short*)data->nullAudio;
    }
 
-   buffer += data->frameOffset;
+      // frameOffset counts bytes, buffer is in 16-bit samples
+   buffer += data->frameOffset / sizeof(short);
 
    float volume = data->volume;
 
       // buffer the data
    for( i=0; i<framesPerBuffer; i++ )
    {
-    /* Stereo channels are interleaved. */
-      *out++ = (short)(*buffer++ * volume);              /* left */
-      *out++ = (short)(*buffer++ * volume);             /* right */
+    /* Stereo channels are interleaved, little endian on the disc. */
+      *out++ = (short)((short)__builtin_bswap16(*buffer++) * volume);   /* left */
+      *out++ = (short)((short)__builtin_bswap16(*buffer++) * volume);   /* right */
       data->frameOffset += 4;
 
          // at the end of a frame, get the next one
@@ -150,9 +151,10 @@ PlayCDDAData::~PlayCDDAData()
 	if (playing) stop(); 
 	live = false;
 	LWP_SemPost(firstAudio);
+	// the thread must be gone before the semaphores it may use
+	LWP_JoinThread(audioThread, NULL);
 	LWP_SemDestroy(audioReady);
 	LWP_SemDestroy(firstAudio);
-	LWP_JoinThread(audioThread, NULL);
 	delete theCD;
 }
 

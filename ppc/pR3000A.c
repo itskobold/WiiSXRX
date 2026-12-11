@@ -245,7 +245,13 @@ static void MoveHWRegToCPUReg(int cpureg, int hwreg)
 	
 	dstreg = GetHWRegFromCPUReg(cpureg);
 	
-	HWRegisters[dstreg].usage &= ~(HWUSAGE_HARDWIRED | HWUSAGE_ARG);
+	// The entry moved away from the argument register is no longer an
+	// argument: drop the reservation that ReserveArgs() put on it as well,
+	// otherwise ReleaseArgs() never clears it.
+	if (HWRegisters[dstreg].usage & HWUSAGE_ARG)
+		HWRegisters[dstreg].usage &= ~(HWUSAGE_RESERVED | HWUSAGE_HARDWIRED | HWUSAGE_ARG);
+	else
+		HWRegisters[dstreg].usage &= ~HWUSAGE_HARDWIRED;
 	if (HWRegisters[hwreg].usage & (HWUSAGE_READ | HWUSAGE_WRITE)) {
 		FlushHWReg(dstreg);
 		MR(HWRegisters[dstreg].code, HWRegisters[hwreg].code);
@@ -335,6 +341,11 @@ static void MapPsxReg32(int reg)
     iRegs[reg].state |= ST_MAPPED;
 }
 
+/* Set while flushing at the end of a block (after the last instruction was
+ * compiled): nextPsxRegUse(pc-4) would then look at that last instruction
+ * instead of the code that follows, and could drop its result. */
+static int forceRegFlush = 0;
+
 static void FlushPsxReg32(int hwreg)
 {
 	int reg = HWRegisters[hwreg].private;
@@ -344,7 +355,7 @@ static void FlushPsxReg32(int hwreg)
 	}
 	
 	if (HWRegisters[hwreg].usage & HWUSAGE_WRITE) {
-		if (branch) {
+		if (branch || forceRegFlush) {
 			/*int reguse = nextPsxRegUse(pc-8, reg);
 			if (reguse == REGUSE_NONE || (reguse & REGUSE_READ))*/ {
 				STW(HWRegisters[hwreg].code, OFFSET(&psxRegs, &psxRegs.GPR.r[reg]), GetHWRegSpecial(PSXREGS));
@@ -390,7 +401,7 @@ static int GetHWReg32(int reg)
 		if (HWRegisters[iRegs[reg].reg].code < 13) {
 			MoveHWRegToCPUReg(dst, iRegs[reg].reg);
 		} else {
-			MR(DstCPUReg, HWRegisters[iRegs[reg].reg].code);
+			MR(dst, HWRegisters[iRegs[reg].reg].code);
 		}
 	}
 	
@@ -678,8 +689,7 @@ static int iLoadTest() {
 					break;
 			}
 			break;
-		case 0x32: // LWC2
-			return 1;
+		// LWC2 loads a COP2 register, not a GPR: no GPR load delay
 		default:
 			if (tmp >= 0x20 && tmp <= 0x26) { // LB/LH/LWL/LW/LBU/LHU/LWR
 				return 1;
@@ -690,10 +700,15 @@ static int iLoadTest() {
 }
 
 /* set a pending branch */
+/* Fetch the instruction at a recompiler pc (NOP if unmapped) */
+static u32 recFetch(u32 addr) {
+	return PSXM(addr) == NULL ? 0 : PSXMu32(addr);
+}
+
 static void SetBranch() {
 	int treg;
 	branch = 1;
-	psxRegs.code = PSXMu32(pc);
+	psxRegs.code = recFetch(pc);
 	pc+=4;
 
 	if (iLoadTest() == 1) {
@@ -708,7 +723,7 @@ static void SetBranch() {
 		MR(PutHWRegSpecial(ARG2), treg);
 		DisposeHWReg(GetHWRegFromCPUReg(treg));
 		LIW(PutHWRegSpecial(ARG1), _Rt_);
-                LIW(GetHWRegSpecial(PSXPC), pc);
+		LIW(PutHWRegSpecial(PSXPC), pc);
 		FlushAllHWReg();
 		CALLFunc((u32)psxDelayTest);
 
@@ -736,7 +751,7 @@ static void SetBranch() {
 static void iJump(u32 branchPC) {
 	u32 *b1, *b2;
 	branch = 1;
-	psxRegs.code = PSXMu32(pc);
+	psxRegs.code = recFetch(pc);
 	pc+=4;
 
 	if (iLoadTest() == 1) {
@@ -749,7 +764,7 @@ static void iJump(u32 branchPC) {
 
 		LIW(PutHWRegSpecial(ARG2), branchPC);
 		LIW(PutHWRegSpecial(ARG1), _Rt_);
-		LIW(GetHWRegSpecial(PSXPC), pc);
+		LIW(PutHWRegSpecial(PSXPC), pc);
 		FlushAllHWReg();
 		CALLFunc((u32)psxDelayTest);
                 
@@ -780,6 +795,12 @@ static void iJump(u32 branchPC) {
 
 	// always return for now...
 	//Return();
+
+	if (psxRecLUT[branchPC >> 16] == 0) {
+		// target isn't in recompilable memory: let execute() handle it
+		Return();
+		return;
+	}
 		
 	// maybe just happened an interruption, check so
 	LIW(0, branchPC);
@@ -805,17 +826,20 @@ static void iBranch(u32 branchPC, int savectx) {
 	iRegisters iRegsS[NUM_REGISTERS];
 	int HWRegUseCountS = 0;
 	u32 respold=0;
+	u32 cop2readypcS = 0, idlecyclecountS = 0;
 	u32 *b1, *b2;
 
 	if (savectx) {
 		respold = resp;
+		cop2readypcS = cop2readypc;
+		idlecyclecountS = idlecyclecount;
 		memcpy(iRegsS, iRegs, sizeof(iRegs));
 		memcpy(HWRegistersS, HWRegisters, sizeof(HWRegisters));
 		HWRegUseCountS = HWRegUseCount;
 	}
 	
 	branch = 1;
-	psxRegs.code = PSXMu32(pc);
+	psxRegs.code = recFetch(pc);
 
 	// the delay test is only made when the branch is taken
 	// savectx == 0 will mean that :)
@@ -829,7 +853,7 @@ static void iBranch(u32 branchPC, int savectx) {
 
 		LIW(PutHWRegSpecial(ARG2), branchPC);
 		LIW(PutHWRegSpecial(ARG1), _Rt_);
-                LIW(GetHWRegSpecial(PSXPC), pc);
+		LIW(PutHWRegSpecial(PSXPC), pc + 4);
 		FlushAllHWReg();
 		CALLFunc((u32)psxDelayTest);
 
@@ -857,21 +881,26 @@ static void iBranch(u32 branchPC, int savectx) {
 	// always return for now...
 	//Return();
 
-	LIW(0, branchPC);
-	CMPLW(GetHWRegSpecial(PSXPC), 0);
-	BNE_L(b1);
-	
-	LIW(3, PC_REC(branchPC));
-	LWZ(3, 0, 3);
-	CMPLWI(3, 0);
-	BNE_L(b2);
-	
-	B_DST(b1);
-	Return();
-	
-	B_DST(b2);
-	MTCTR(3);
-	BCTR();
+	if (psxRecLUT[branchPC >> 16] == 0) {
+		// target isn't in recompilable memory: let execute() handle it
+		Return();
+	} else {
+		LIW(0, branchPC);
+		CMPLW(GetHWRegSpecial(PSXPC), 0);
+		BNE_L(b1);
+		
+		LIW(3, PC_REC(branchPC));
+		LWZ(3, 0, 3);
+		CMPLWI(3, 0);
+		BNE_L(b2);
+		
+		B_DST(b1);
+		Return();
+		
+		B_DST(b2);
+		MTCTR(3);
+		BCTR();
+	}
 
 	// maybe just happened an interruption, check so
 /*	CMP32ItoM((u32)&psxRegs.pc, branchPC);
@@ -890,6 +919,8 @@ static void iBranch(u32 branchPC, int savectx) {
 	pc-= 4;
 	if (savectx) {
 		resp = respold;
+		cop2readypc = cop2readypcS;
+		idlecyclecount = idlecyclecountS;
 		memcpy(iRegs, iRegsS, sizeof(iRegs));
 		memcpy(HWRegisters, HWRegistersS, sizeof(HWRegisters));
 		HWRegUseCount = HWRegUseCountS;
@@ -980,9 +1011,10 @@ void gte##f(); \
 static void rec##f() { \
 	if (pc < cop2readypc) idlecyclecount += ((cop2readypc - pc)>>2); \
 	iFlushRegs(0); \
+	FlushAllHWReg(); \
 	CALLFunc ((u32)gte##f); \
 /*	branch = 2; */\
-	cop2readypc = pc + psxCP2time[_fFunct_(psxRegs.code)]; \
+	cop2readypc = pc + (psxCP2time[_fFunct_(psxRegs.code)]<<2); \
 }
 
 static int allocMem() {
@@ -993,6 +1025,9 @@ static int allocMem() {
 	memcpy(psxRecLUT + 0xa000, psxRecLUT, 0x80 * 4);
 
 	for (i=0; i<0x08; i++) psxRecLUT[i + 0xbfc0] = (u32)&recROM[i << 16];
+	// BIOS ROM mirrors (KUSEG / KSEG0), matching psxMemRLUT
+	memcpy(psxRecLUT + 0x1fc0, psxRecLUT + 0xbfc0, 0x08 * 4);
+	memcpy(psxRecLUT + 0x9fc0, psxRecLUT + 0xbfc0, 0x08 * 4);
 	
 	return 0;
 }
@@ -1018,23 +1053,35 @@ static void recShutdown() {
 	ppcShutdown();
 }
 
+extern volatile int stop;
+
+/* The guest jumped somewhere we can't run code from: stop emulation
+ * (back to the menu) instead of dereferencing an invalid pointer. */
 static void recError() {
-	SysReset();
-	ClosePlugins();
 	SysMessage("Unrecoverable error while running recompiler\n");
-	SysRunGui();
+	SysPrintf("recError: invalid PC %08x\n", psxRegs.pc);
+	stop = 1;
 }
 
 __inline static void execute() {
 	void (**recFunc)();
 	char *p;
 
-	p =	(char*)PC_REC(psxRegs.pc);
+	if (psxRecLUT[psxRegs.pc >> 16] == 0 || PSXM(psxRegs.pc) == NULL) {
+		recError();
+		return;
+	}
+
+	p =	(char*)PC_REC(psxRegs.pc & ~3);
 	/*if (p != NULL)*/ recFunc = (void (**)()) (u32)p;
 	/*else { recError(); return; }*/
 
 	if (*recFunc == 0) {
 		recRecompile();
+	}
+	if (*recFunc == 0) {
+		recError();
+		return;
 	}
 	recRun(*recFunc, (u32)&psxRegs, (u32)&psxM);
 }
@@ -1047,8 +1094,25 @@ static void recExecuteBlock() {
 	execute();
 }
 
+/* Invalidate Size words of recompiled code starting at Addr.
+ * The range is clamped to the backing recRAM / recROM buffer so that a bad
+ * guest address or length can never write outside of it. */
 static void recClear(u32 Addr, u32 Size) {
-	memset((void*)PC_REC(Addr), 0, Size * 4);
+	u32 t = Addr >> 16;
+	u32 off, end, len;
+	char *base;
+
+	if (Size == 0 || psxRecLUT[t] == 0) return;
+	Addr &= ~3;
+
+	if ((t & 0x1fff) >= 0x1fc0 && (t & 0x1fff) < 0x1fc8) {
+		base = recROM; off = Addr & 0x7fffc; end = 0x80000;
+	} else {
+		base = recRAM; off = Addr & 0x1ffffc; end = 0x200000;
+	}
+	len = (Size > (end >> 2)) ? end : (Size << 2);
+	if (len > end - off) len = end - off;
+	memset(base + off, 0, len);
 }
 
 static void recNULL() {
@@ -1136,10 +1200,18 @@ static void recSLTIU() {
 	if (!_Rt_) return;
 
 	if (IsConst(_Rs_)) {
-		MapConst(_Rt_, iRegs[_Rs_].k < _ImmU_);
+		// the immediate is sign-extended, then compared unsigned
+		MapConst(_Rt_, iRegs[_Rs_].k < (u32)(s32)_Imm_);
 	} else {
 		int reg;
-		CMPLWI(GetHWReg32(_Rs_), _Imm_);
+		if (_Imm_ >= 0) {
+			CMPLWI(GetHWReg32(_Rs_), _Imm_);
+		} else {
+			// cmplwi zero-extends its immediate: compare against r0 instead
+			int rs = GetHWReg32(_Rs_);
+			LI(0, _Imm_);
+			CMPLW(rs, 0);
+		}
 		reg = PutHWReg32(_Rt_);
 		LI(reg, 1);
 		BLT(1);
@@ -1454,7 +1526,8 @@ static void recMULT() {
 				SLWI(PutHWReg32(REG_LO), GetHWReg32(r), shift)
 			}
 			if (usehi) {
-				SRAWI(PutHWReg32(REG_HI), GetHWReg32(r), 31-shift);
+				// HI = upper 32 bits of r << shift
+				SRAWI(PutHWReg32(REG_HI), GetHWReg32(r), shift == 0 ? 31 : 32-shift);
 			}
 		} else {
 			//if ((s32)(s16)k == k) {
@@ -1510,8 +1583,13 @@ static void recMULTU() {
 		k = 0;
 	}
 	
-	uselo = isPsxRegUsed(pc, REG_LO);
-	usehi = isPsxRegUsed(pc, REG_HI);
+	if (branch) {
+		// in a delay slot pc isn't the next executed instruction
+		uselo = usehi = 1;
+	} else {
+		uselo = isPsxRegUsed(pc, REG_LO);
+		usehi = isPsxRegUsed(pc, REG_HI);
+	}
 
 	if (r != -1) {
 		int shift = DoShift(k);
@@ -1520,7 +1598,12 @@ static void recMULTU() {
 				SLWI(PutHWReg32(REG_LO), GetHWReg32(r), shift);
 			}
 			if (usehi) {
-				SRWI(PutHWReg32(REG_HI), GetHWReg32(r), 31-shift);
+				// HI = upper 32 bits of r << shift
+				if (shift == 0) {
+					MapConst(REG_HI, 0);
+				} else {
+					SRWI(PutHWReg32(REG_HI), GetHWReg32(r), 32-shift);
+				}
 			}
 		} else {
 			{
@@ -1546,26 +1629,44 @@ static void recDIV() {
 // Lo/Hi = Rs / Rt (signed)
 	int usehi;
 
-	if (IsConst(_Rs_) && iRegs[_Rs_].k == 0) {
+	if (IsConst(_Rt_) && IsConst(_Rs_)) {
+		s32 rs = (s32)iRegs[_Rs_].k, rt = (s32)iRegs[_Rt_].k;
+		if (rt == 0) {
+			// R3000A: HI = rs, LO = -1 (rs >= 0) or 1 (rs < 0)
+			MapConst(REG_LO, rs >= 0 ? 0xffffffff : 1);
+			MapConst(REG_HI, rs);
+		} else if (rs == (s32)0x80000000 && rt == -1) {
+			MapConst(REG_LO, 0x80000000);
+			MapConst(REG_HI, 0);
+		} else {
+			MapConst(REG_LO, rs / rt);
+			MapConst(REG_HI, rs % rt);
+		}
+		return;
+	}
+	if (IsConst(_Rs_) && iRegs[_Rs_].k == 0 && IsConst(_Rt_)) {
 		MapConst(REG_LO, 0);
 		MapConst(REG_HI, 0);
 		return;
 	}
-	if (IsConst(_Rt_) && IsConst(_Rs_)) {
-		MapConst(REG_LO, (s32)iRegs[_Rs_].k / (s32)iRegs[_Rt_].k);
-		MapConst(REG_HI, (s32)iRegs[_Rs_].k % (s32)iRegs[_Rt_].k);
-		return;
-	}
 	
-	usehi = isPsxRegUsed(pc, REG_HI);
+	// in a delay slot pc isn't the next executed instruction
+	usehi = branch ? 1 : isPsxRegUsed(pc, REG_HI);
 	
 	if (IsConst(_Rt_)) {
 		int shift = DoShift(iRegs[_Rt_].k);
-		if (shift != -1) {
+		if (shift == 0) {
+			// divide by 1
+			MapCopy(REG_LO, _Rs_);
+			MapConst(REG_HI, 0);
+		} else if (shift != -1) {
+			// round towards zero: srawi sets CA for negative inexact results
 			SRAWI(PutHWReg32(REG_LO), GetHWReg32(_Rs_), shift);
 			ADDZE(PutHWReg32(REG_LO), GetHWReg32(REG_LO));
 			if (usehi) {
-				RLWINM(PutHWReg32(REG_HI), GetHWReg32(_Rs_), 0, (31-shift), 31);
+				// signed remainder: HI = rs - (LO << shift)
+				SLWI(PutHWReg32(REG_HI), GetHWReg32(REG_LO), shift);
+				SUB(PutHWReg32(REG_HI), GetHWReg32(_Rs_), GetHWReg32(REG_HI));
 			}
 		} else if (iRegs[_Rt_].k == 3) {
 			// http://the.wall.riscom.net/books/proc/ppc/cwg/code2.html
@@ -1602,25 +1703,38 @@ static void recDIVU() {
 // Lo/Hi = Rs / Rt (unsigned)
 	int usehi;
 
-	if (IsConst(_Rs_) && iRegs[_Rs_].k == 0) {
+	if (IsConst(_Rt_) && IsConst(_Rs_)) {
+		u32 rs = iRegs[_Rs_].k, rt = iRegs[_Rt_].k;
+		if (rt == 0) {
+			// R3000A: HI = rs, LO = 0xffffffff
+			MapConst(REG_LO, 0xffffffff);
+			MapConst(REG_HI, rs);
+		} else {
+			MapConst(REG_LO, rs / rt);
+			MapConst(REG_HI, rs % rt);
+		}
+		return;
+	}
+	if (IsConst(_Rs_) && iRegs[_Rs_].k == 0 && IsConst(_Rt_)) {
 		MapConst(REG_LO, 0);
 		MapConst(REG_HI, 0);
 		return;
 	}
-	if (IsConst(_Rt_) && IsConst(_Rs_)) {
-		MapConst(REG_LO, (u32)iRegs[_Rs_].k / (u32)iRegs[_Rt_].k);
-		MapConst(REG_HI, (u32)iRegs[_Rs_].k % (u32)iRegs[_Rt_].k);
-		return;
-	}
 	
-	usehi = isPsxRegUsed(pc, REG_HI);
+	// in a delay slot pc isn't the next executed instruction
+	usehi = branch ? 1 : isPsxRegUsed(pc, REG_HI);
 
 	if (IsConst(_Rt_)) {
 		int shift = DoShift(iRegs[_Rt_].k);
-		if (shift != -1) {
+		if (shift == 0) {
+			// divide by 1
+			MapCopy(REG_LO, _Rs_);
+			MapConst(REG_HI, 0);
+		} else if (shift != -1) {
 			SRWI(PutHWReg32(REG_LO), GetHWReg32(_Rs_), shift);
 			if (usehi) {
-				RLWINM(PutHWReg32(REG_HI), GetHWReg32(_Rs_), 0, (31-shift), 31);
+				// remainder: keep the low 'shift' bits
+				RLWINM(PutHWReg32(REG_HI), GetHWReg32(_Rs_), 0, (32-shift), 31);
 			}
 		} else {
 			DIVWU(PutHWReg32(REG_LO), GetHWReg32(_Rs_), GetHWReg32(_Rt_));
@@ -1773,7 +1887,7 @@ static void recLH() {
 		if ((t & 0xfff0)  == 0xbfc0) {
 			if (!_Rt_) return;
 			// since bios is readonly it won't change
-			MapConst(_Rt_, psxRs16(addr));
+			MapConst(_Rt_, (s32)(s16)psxRs16(addr));
 			return;
 		}
 		if ((t & 0x1fe0) == 0 && (t & 0x1fff) != 0) {
@@ -1832,7 +1946,6 @@ static void recLHU() {
 		}
 		if (t == 0x1f80) {
 			if (addr >= 0x1f801c00 && addr < 0x1f801e00) {
-					if (!_Rt_) return;
 					
 					ReserveArgs(1);
 					LIW(PutHWRegSpecial(ARG1), addr);
@@ -1840,13 +1953,14 @@ static void recLHU() {
 					InvalidateCPURegs();
 					CALLFunc((u32)SPU_readRegister);
 					
-					SetDstCPUReg(3);
-					PutHWReg32(_Rt_);
+					if (_Rt_) {
+						SetDstCPUReg(3);
+						PutHWReg32(_Rt_);
+					}
 					return;
 			}
 			switch (addr) {
 					case 0x1f801100: case 0x1f801110: case 0x1f801120:
-						if (!_Rt_) return;
 						
 						ReserveArgs(1);
 						LIW(PutHWRegSpecial(ARG1), (addr >> 4) & 0x3);
@@ -1854,8 +1968,10 @@ static void recLHU() {
 						InvalidateCPURegs();
 						CALLFunc((u32)psxRcntRcount);
 						
-						SetDstCPUReg(3);
-						PutHWReg32(_Rt_);
+						if (_Rt_) {
+							SetDstCPUReg(3);
+							PutHWReg32(_Rt_);
+						}
 						return;
 
 					case 0x1f801104: case 0x1f801114: case 0x1f801124:
@@ -1929,25 +2045,27 @@ static void recLW() {
 					return;
 
 				case 0x1f801810:
-					if (!_Rt_) return;
 
 					DisposeHWReg(iRegs[_Rt_].reg);
 					InvalidateCPURegs();
 					CALLFunc((u32)GPU_readData);
 					
-					SetDstCPUReg(3);
-					PutHWReg32(_Rt_);
+					if (_Rt_) {
+						SetDstCPUReg(3);
+						PutHWReg32(_Rt_);
+					}
 					return;
 
 				case 0x1f801814:
-					if (!_Rt_) return;
 
 					DisposeHWReg(iRegs[_Rt_].reg);
 					InvalidateCPURegs();
 					CALLFunc((u32)GPU_readStatus);
 					
-					SetDstCPUReg(3);
-					PutHWReg32(_Rt_);
+					if (_Rt_) {
+						SetDstCPUReg(3);
+						PutHWReg32(_Rt_);
+					}
 					return;
 			}
 		}
@@ -2165,11 +2283,14 @@ static void recSLLV() {
 	if (!_Rd_) return;
 
 	if (IsConst(_Rt_) && IsConst(_Rs_)) {
-		MapConst(_Rd_, iRegs[_Rt_].k << iRegs[_Rs_].k);
+		MapConst(_Rd_, iRegs[_Rt_].k << (iRegs[_Rs_].k & 0x1f));
 	} else if (IsConst(_Rs_) && !IsMapped(_Rs_)) {
-		SLWI(PutHWReg32(_Rd_), GetHWReg32(_Rt_), iRegs[_Rs_].k);
+		SLWI(PutHWReg32(_Rd_), GetHWReg32(_Rt_), iRegs[_Rs_].k & 0x1f);
 	} else {
-		SLW(PutHWReg32(_Rd_), GetHWReg32(_Rt_), GetHWReg32(_Rs_));
+		// MIPS uses only the low 5 bits of rs, PPC slw uses 6
+		int rt = GetHWReg32(_Rt_);
+		RLWINM(0, GetHWReg32(_Rs_), 0, 27, 31);
+		SLW(PutHWReg32(_Rd_), rt, 0);
 	}
 }
 
@@ -2178,11 +2299,14 @@ static void recSRLV() {
 	if (!_Rd_) return;
 
 	if (IsConst(_Rt_) && IsConst(_Rs_)) {
-		MapConst(_Rd_, iRegs[_Rt_].k >> iRegs[_Rs_].k);
+		MapConst(_Rd_, iRegs[_Rt_].k >> (iRegs[_Rs_].k & 0x1f));
 	} else if (IsConst(_Rs_) && !IsMapped(_Rs_)) {
-		SRWI(PutHWReg32(_Rd_), GetHWReg32(_Rt_), iRegs[_Rs_].k);
+		SRWI(PutHWReg32(_Rd_), GetHWReg32(_Rt_), iRegs[_Rs_].k & 0x1f);
 	} else {
-		SRW(PutHWReg32(_Rd_), GetHWReg32(_Rt_), GetHWReg32(_Rs_));
+		// MIPS uses only the low 5 bits of rs, PPC srw uses 6
+		int rt = GetHWReg32(_Rt_);
+		RLWINM(0, GetHWReg32(_Rs_), 0, 27, 31);
+		SRW(PutHWReg32(_Rd_), rt, 0);
 	}
 }
 
@@ -2191,11 +2315,14 @@ static void recSRAV() {
 	if (!_Rd_) return;
 
 	if (IsConst(_Rt_) && IsConst(_Rs_)) {
-		MapConst(_Rd_, (s32)iRegs[_Rt_].k >> iRegs[_Rs_].k);
+		MapConst(_Rd_, (s32)iRegs[_Rt_].k >> (iRegs[_Rs_].k & 0x1f));
 	} else if (IsConst(_Rs_) && !IsMapped(_Rs_)) {
-		SRAWI(PutHWReg32(_Rd_), GetHWReg32(_Rt_), iRegs[_Rs_].k);
+		SRAWI(PutHWReg32(_Rd_), GetHWReg32(_Rt_), iRegs[_Rs_].k & 0x1f);
 	} else {
-		SRAW(PutHWReg32(_Rd_), GetHWReg32(_Rt_), GetHWReg32(_Rs_));
+		// MIPS uses only the low 5 bits of rs, PPC sraw uses 6
+		int rt = GetHWReg32(_Rt_);
+		RLWINM(0, GetHWReg32(_Rs_), 0, 27, 31);
+		SRAW(PutHWReg32(_Rd_), rt, 0);
 	}
 }
 
@@ -2314,24 +2441,26 @@ static void recBLTZAL() {
     u32 bpc = _Imm_ * 4 + pc;
     u32 *b;
 
+    // $ra is always written, taken or not (test rs first: it may be $ra)
     if (IsConst(_Rs_)) {
         if ((s32)iRegs[_Rs_].k < 0) {
             MapConst(31, pc + 4);
 
             iJump(bpc); return;
         } else {
+            MapConst(31, pc + 4);
+
             iJump(pc+4); return;
         }
     }
 
     CMPWI(GetHWReg32(_Rs_), 0);
+    MapConst(31, pc + 4); // emits no code: cr0 is preserved
     BLT_L(b);
     
     iBranch(pc+4, 1);
 
     B_DST(b);
-    
-    MapConst(31, pc + 4);
 
     iBranch(bpc, 0);
     pc+=4;
@@ -2342,24 +2471,26 @@ static void recBGEZAL() {
     u32 bpc = _Imm_ * 4 + pc;
     u32 *b;
 
+    // $ra is always written, taken or not (test rs first: it may be $ra)
     if (IsConst(_Rs_)) {
         if ((s32)iRegs[_Rs_].k >= 0) {
             MapConst(31, pc + 4);
 
             iJump(bpc); return;
         } else {
+            MapConst(31, pc + 4);
+
             iJump(pc+4); return;
         }
     }
 
     CMPWI(GetHWReg32(_Rs_), 0);
+    MapConst(31, pc + 4); // emits no code: cr0 is preserved
     BGE_L(b);
     
     iBranch(pc+4, 1);
 
     B_DST(b);
-    
-    MapConst(31, pc + 4);
 
     iBranch(bpc, 0);
     pc+=4;
@@ -2392,16 +2523,19 @@ static void recJR() {
 
 static void recJALR() {
 // jalr Rs
-
-	if (_Rd_) {
-		MapConst(_Rd_, pc + 4);
-	}
-	
+	// read the target before writing the link register (rd may be rs)
 	if (IsConst(_Rs_)) {
-		iJump(iRegs[_Rs_].k);
+		u32 tgt = iRegs[_Rs_].k;
+		if (_Rd_) {
+			MapConst(_Rd_, pc + 4);
+		}
+		iJump(tgt);
 		//LIW(PutHWRegSpecial(TARGET), iRegs[_Rs_].k);
 	} else {
 		MR(PutHWRegSpecial(TARGET), GetHWReg32(_Rs_));
+		if (_Rd_) {
+			MapConst(_Rd_, pc + 4);
+		}
 		SetBranch();
 	}
 }
@@ -2593,17 +2727,30 @@ static void recMTC0() {
 		}
 	} else*/ {
 		switch (_Rd_) {
-			case 13:
-				RLWINM(0,GetHWReg32(_Rt_),0,22,15); // & ~(0xfc00)
+			case 13: {
+				// only the software interrupt bits (8-9) of Cause are writable
+				int rt = GetHWReg32(_Rt_);
+				LWZ(0, OFFSET(&psxRegs, &psxRegs.CP0.r[_Rd_]), GetHWRegSpecial(PSXREGS));
+				RLWIMI(0, rt, 0, 22, 23); // insert rt & 0x300
 				STW(0, OFFSET(&psxRegs, &psxRegs.CP0.r[_Rd_]), GetHWRegSpecial(PSXREGS));
 				break;
+			}
 			default:
 				STW(GetHWReg32(_Rt_), OFFSET(&psxRegs, &psxRegs.CP0.r[_Rd_]), GetHWRegSpecial(PSXREGS));
 				break;
 		}
 	}
 
-	if (_Rd_ == 12 || _Rd_ == 13) {
+	if ((_Rd_ == 12 || _Rd_ == 13) && branch) {
+		// In a branch delay slot: the enclosing branch/jump still has to
+		// set the new pc; it calls psxBranchTest() which re-checks the
+		// pending hardware interrupts, so just request that check here.
+		if (_Rd_ == 12) {
+			LWZ(0, OFFSET(&psxRegs, &psxRegs.interrupt), GetHWRegSpecial(PSXREGS));
+			ORIS(0, 0, 0x8000);
+			STW(0, OFFSET(&psxRegs, &psxRegs.interrupt), GetHWRegSpecial(PSXREGS));
+		}
+	} else if (_Rd_ == 12 || _Rd_ == 13) {
 		iFlushRegs(0);
 		LIW(PutHWRegSpecial(PSXPC), (u32)pc);
 		FlushAllHWReg();
@@ -2757,6 +2904,11 @@ static void recRecompile() {
 	//HWRegisters[1].usage = HWUSAGE_SPECIAL | HWUSAGE_RESERVED | HWUSAGE_HARDWIRED;
 	//HWRegisters[1].private = CYCLECOUNT;
 	
+	/* if ppcPtr reached the mem limit reset whole mem
+	 * (done before setting up iRegs, which recReset() clears) */
+	if (((u32)ppcPtr - (u32)recMem) >= (RECMEM_SIZE - 0x10000)) // fix me. don't just assume 0x10000
+		recReset();
+
 	//memset(iRegs, 0, sizeof(iRegs));
 	for (i=0; i<NUM_REGISTERS; i++) {
 		iRegs[i].state = ST_UNK;
@@ -2764,10 +2916,6 @@ static void recRecompile() {
 	}
 	iRegs[0].k = 0;
 	iRegs[0].state = ST_CONST;
-	
-	/* if ppcPtr reached the mem limit reset whole mem */
-	if (((u32)ppcPtr - (u32)recMem) >= (RECMEM_SIZE - 0x10000)) // fix me. don't just assume 0x10000
-		recReset();
 #ifdef TAG_CODE
 	ppcAlign();
 #endif
@@ -2779,23 +2927,31 @@ static void recRecompile() {
 	pcold = pc = psxRegs.pc;
 	
 	//where did 500 come from?
+	branch = 0;
 	for (count=0; count<500;) {
 		char *p = (char *)PSXM(pc);
-		if (p == NULL) recError();
+		if (p == NULL) break; // end the block, execute() will deal with it
 		psxRegs.code = SWAP32(*(u32 *)p);
 		pc+=4; count++;
 		recBSC[psxRegs.code>>26]();
 
 		if (branch) {
-			branch = 0;
+			break;
+		}
+		// end the block early if recMem is getting full, leaving room
+		// for the largest instruction + the block epilogue
+		if (((u32)ppcPtr - (u32)recMem) >= (RECMEM_SIZE - 0x8000)) {
 			break;
 		}
 	}
   if(!branch) {
+	  forceRegFlush = 1;
 	  iFlushRegs(pc);
 	  LIW(PutHWRegSpecial(PSXPC), pc);
 	  iRet();
+	  forceRegFlush = 0;
   }
+  branch = 0;
 
   DCFlushRange((u8*)ptr,(u32)(u8*)ppcPtr-(u32)(u8*)ptr);
   ICInvalidateRange((u8*)ptr,(u32)(u8*)ppcPtr-(u32)(u8*)ptr);

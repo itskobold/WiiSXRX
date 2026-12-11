@@ -48,7 +48,9 @@ int fileBrowser_DVD_readDir(fileBrowser_file* ffile, fileBrowser_file** dir){
   
   num_entries = 0;
   
-  if(dvd_get_error() || !dvd_init) { //if some error
+  // init first: init_dvd checks we may access the drive before any
+  // drive register is touched
+  if(!dvd_init || dvd_get_error()) { //if some error
     int ret = init_dvd();
     if(ret) {    //try init
       return ret; //fail
@@ -64,17 +66,21 @@ int fileBrowser_DVD_readDir(fileBrowser_file* ffile, fileBrowser_file** dir){
 	
 	// Convert the DVD "file" data to fileBrowser_files
 	*dir = malloc( num_entries * sizeof(fileBrowser_file) );
+	if(!*dir) return FILE_BROWSER_ERROR;
 	int i;
 	for(i=0; i<num_entries; ++i){
-		strcpy( (*dir)[i].name, &DVDToc.file[i].name[0] );
+		size_t len;
+		memset(&(*dir)[i], 0, sizeof(fileBrowser_file));
+		strncpy( (*dir)[i].name, &DVDToc.file[i].name[0], sizeof((*dir)[i].name) - 1 );
 		(*dir)[i].discoffset = (uint64_t)(((uint64_t)DVDToc.file[i].sector)*2048);
 		(*dir)[i].offset = 0;
 		(*dir)[i].size   = DVDToc.file[i].size;
 		(*dir)[i].attr	 = 0;
-		if(DVDToc.file[i].flags == 2)//on DVD, 2 is a dir
+		if(DVDToc.file[i].flags & 2)//on DVD, bit 1 marks a dir
 			(*dir)[i].attr   = FILE_BROWSER_ATTR_DIR; 
-		if((*dir)[i].name[strlen((*dir)[i].name)-1] == '/' )
-			(*dir)[i].name[strlen((*dir)[i].name)-1] = 0;	//get rid of trailing '/'
+		len = strlen((*dir)[i].name);
+		if(len > 0 && (*dir)[i].name[len-1] == '/' )
+			(*dir)[i].name[len-1] = 0;	//get rid of trailing '/'
 	}
 		
 	if(strlen((*dir)[0].name) == 0)

@@ -19,6 +19,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <string.h>
 #include <ogcsys.h>
 #include <gccore.h>
@@ -136,7 +137,32 @@ static int mload_write(const void * buf, u32 size)
 {
 	if (mload_init() < 0)
 		return -1;
-	return IOS_Write(mload_fd, buf, size);
+	if (size == 0)
+		return 0;
+	if ((((u32) buf) & 31) == 0)
+		return IOS_Write(mload_fd, buf, size);
+
+	// IPC buffers must start on a 32-byte boundary: copy through one
+	{
+		const u32 chunk = 0x1000;
+		u8 *tmp = memalign(32, chunk);
+		const u8 *src = buf;
+		int ret = 0;
+		if (tmp == NULL)
+			return -1;
+		while (size > 0)
+		{
+			u32 n = size > chunk ? chunk : size;
+			memcpy(tmp, src, n);
+			ret = IOS_Write(mload_fd, tmp, n);
+			if (ret < 0)
+				break;
+			src += n;
+			size -= n;
+		}
+		free(tmp);
+		return ret;
+	}
 }
 
 // fill a block (similar to memset)
@@ -196,7 +222,8 @@ static int mload_elf(void *my_elf, data_elf *data_elf)
 			if (getbe32(0) != 0)
 				return -2; // bad info (sure)
 
-			for (m = 4; m < entries->memsz; m += 8)
+			// each note is an 8-byte (type, value) pair
+			for (m = 4; m + 8 <= entries->memsz; m += 8)
 			{
 				switch (getbe32(m))
 				{
@@ -223,7 +250,9 @@ static int mload_elf(void *my_elf, data_elf *data_elf)
 				return -1;
 			if (mload_seek(entries->vaddr, SEEK_SET) < 0)
 				return -1;
-			if (mload_write((void *) (elf + entries->offset), entries->filesz) < 0)
+			// .bss-only segments have nothing to copy
+			if (entries->filesz > 0 &&
+			    mload_write((void *) (elf + entries->offset), entries->filesz) < 0)
 				return -1;
 		}
 	}

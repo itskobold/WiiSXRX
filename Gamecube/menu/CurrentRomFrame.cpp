@@ -172,7 +172,7 @@ extern BOOL hasLoadedISO;
 
 extern "C" {
 void SysReset();
-void SysInit();
+int SysInit();
 void SysClose();
 void CheckCdrom();
 void LoadCdrom();
@@ -182,8 +182,15 @@ void Func_SetPlayGame();
 
 void Func_ResetROM()
 {
+  if(!hasLoadedISO) return;
   SysClose();
-	SysInit ();
+	if(SysInit() < 0) {
+		// nothing is loaded any more
+		hasLoadedISO = FALSE;
+		Func_SetPlayGame();
+		menu::MessageBox::getInstance().setMessage("Failed to initialize system.\nTry loading an ISO.");
+		return;
+	}
 	CheckCdrom();
   SysReset();
 	LoadCdrom();
@@ -236,9 +243,14 @@ void Func_LoadSave()
   // Try loading everything
   int result = 0;
   saveFile_init(saveFile_dir);
-  result += LoadMcd(1,saveFile_dir);
-  result += LoadMcd(2,saveFile_dir);
+  int loaded1 = LoadMcd(1,saveFile_dir);
+  int loaded2 = LoadMcd(2,saveFile_dir);
   saveFile_deinit(saveFile_dir);
+  result = loaded1 + loaded2;
+  // a card that was loaded now matches the device; one that wasn't keeps
+  // its unsaved changes
+  if (loaded1) mcd1Written = false;
+  if (loaded2) mcd2Written = false;
 
 	switch (nativeSaveDevice)
 	{
@@ -255,11 +267,10 @@ void Func_LoadSave()
 			else		menu::MessageBox::getInstance().setMessage("No saves found on memcard A");
 			break;
 		case NATIVESAVEDEVICE_CARDB:
-			if (result) menu::MessageBox::getInstance().setMessage("Loaded save from memcard in slot A");
+			if (result) menu::MessageBox::getInstance().setMessage("Loaded save from memcard in slot B");
 			else		menu::MessageBox::getInstance().setMessage("No saves found on memcard B");
 			break;
 	}
-	mcd1Written = mcd2Written = false;
 }
 
 void Func_SaveGame()
@@ -290,15 +301,21 @@ void Func_SaveGame()
   		break;
   }
 
-	// Try saving everything
-	int amountSaves = mcd1Written + mcd2Written;
-	int result = 0;
+	// Save each card that changed; a card's changes count as saved only
+	// once its own write succeeded
+	bool ok = true;
   saveFile_init(saveFile_dir);
-  result += SaveMcd(1,saveFile_dir);
-  result += SaveMcd(2,saveFile_dir);
+  if (mcd1Written) {
+    if (SaveMcd(1,saveFile_dir)) mcd1Written = false;
+    else ok = false;
+  }
+  if (mcd2Written) {
+    if (SaveMcd(2,saveFile_dir)) mcd2Written = false;
+    else ok = false;
+  }
   saveFile_deinit(saveFile_dir);
 
-	if (result>=amountSaves) {
+	if (ok) {
 		switch (nativeSaveDevice)
 		{
 			case NATIVESAVEDEVICE_SD:
@@ -314,7 +331,6 @@ void Func_SaveGame()
 				menu::MessageBox::getInstance().setMessage("Saved game to memcard in Slot B");
 				break;
 		}
-		mcd1Written = mcd2Written = false;
 	}
 	else		menu::MessageBox::getInstance().setMessage("Failed to Save");
 

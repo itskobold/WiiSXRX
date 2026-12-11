@@ -47,7 +47,20 @@ void FModOn(int start,int end,unsigned short val)      // FMOD ON PSX COMMAND
       			}
     		}
    		else
-     			s_chan[ch].bFMod=0;                   // --> turn off fmod
+    		{
+     			if(s_chan[ch].bFMod==1)               // was modulated:
+      			{
+       				// release the channel that fed it ...
+       				if(ch>0 && s_chan[ch-1].bFMod==2)
+        				s_chan[ch-1].bFMod=0;
+       				// ... and go back to the channel's own pitch
+       				s_chan[ch].sinc=s_chan[ch].iRawPitch<<4;
+       				if(!s_chan[ch].sinc) s_chan[ch].sinc=1;
+      			}
+     			// a channel feeding the next one (set by its bit) keeps that role
+     			if(s_chan[ch].bFMod!=2)
+      				s_chan[ch].bFMod=0;           // --> turn off fmod
+    		}
   	}
 }
 
@@ -156,7 +169,9 @@ void FRAN_SPU_writeRegister(unsigned long reg, unsigned short val)
         			s_chan[ch].ADSRX.AttackModeExp=(lval&0x8000)?1:0; 
         			s_chan[ch].ADSRX.AttackRate = ((lval>>8) & 0x007f)^0x7f;
         			s_chan[ch].ADSRX.DecayRate = 4*(((lval>>4) & 0x000f)^0x1f);
-        			s_chan[ch].ADSRX.SustainLevel = (lval & 0x000f) << 27;
+        			// sustain level n means (n+1)/16 of the full envelope
+        			const unsigned long sl = (lval & 0x000f) + 1;
+        			s_chan[ch].ADSRX.SustainLevel = (sl == 16) ? 0x7fffffff : (int)(sl << 27);
          			break;
        			}
      			case 10:							// adsr times with pre-calcs
@@ -181,14 +196,21 @@ void FRAN_SPU_writeRegister(unsigned long reg, unsigned short val)
 
  	switch(r)
    	{
-    		case H_SPUaddr    : spuAddr = (unsigned long) val<<3; break;
+    		case H_SPUaddr    : spuAddr = ((unsigned long) val<<3) & 0x7fffe; break;
     		case H_SPUdata:
+      			spuAddr &= 0x7fffe;
       			spuMem[spuAddr>>1] = HOST2LE16(val);
       			spuAddr+=2;
       			if(spuAddr>0x7ffff) spuAddr=0;
       			break;
-    		case H_SPUctrl    : spuCtrl=val; 		break;
-    		case H_SPUstat    : spuStat=val & 0xf800; 	break;
+    		case H_SPUctrl    :
+      			spuCtrl=val;
+      			// SPUSTAT bits 0-5 mirror SPUCNT; the IRQ flag is cleared
+      			// by disabling the IRQ
+      			spuStat=(spuStat & ~0x3f) | (val & 0x3f);
+      			if(!(val & 0x40)) spuStat &= ~0x40;
+      			break;
+    		case H_SPUstat    : break; // read only
     		case H_SPUReverbAddr:
       			if(val==0xFFFF || val<=0x200) {
       				rvb.StartAddr=rvb.CurrAddr=0;
@@ -208,8 +230,8 @@ void FRAN_SPU_writeRegister(unsigned long reg, unsigned short val)
      		case H_SPUon2     : SoundOn(16,24,val); 	break;
     		case H_SPUoff1    : SoundOff(0,16,val); 	break;
     		case H_SPUoff2    : SoundOff(16,24,val); 	break;
-    		case H_CDLeft     : iLeftXAVol=val  & 0x7fff; 	break;
-    		case H_CDRight    : iRightXAVol=val & 0x7fff; 	break;
+    		case H_CDLeft     : iLeftXAVol=(short)val; 	break; // signed volumes
+    		case H_CDRight    : iRightXAVol=(short)val; 	break;
     		case H_FMod1      : FModOn(0,16,val); 		break;
     		case H_FMod2      : FModOn(16,24,val); 		break;
     		case H_Noise1     : NoiseOn(0,16,val); 		break;
@@ -286,7 +308,9 @@ unsigned short FRAN_SPU_readRegister(unsigned long reg)
             	case H_SPUaddr: return (unsigned short)(spuAddr>>3);
     		case H_SPUdata: 
     		{
-      			unsigned short s=LE2HOST16(spuMem[spuAddr>>1]);
+      			unsigned short s;
+      			spuAddr &= 0x7fffe;
+      			s=LE2HOST16(spuMem[spuAddr>>1]);
       			spuAddr+=2;
       			if(spuAddr>0x7ffff) spuAddr=0;
       			return s;

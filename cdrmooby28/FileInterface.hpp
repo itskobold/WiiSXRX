@@ -42,6 +42,9 @@ public:
       // available at any time.
    virtual ~FileInterface() 
    { 
+         // release the cached file handle of the image being closed
+      if (filePtr)
+         isoFile_deinit(filePtr);
       if (bufferFrames != 0) 
       {
       if (fileBuffer) 

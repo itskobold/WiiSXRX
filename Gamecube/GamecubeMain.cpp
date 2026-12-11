@@ -38,6 +38,11 @@
 
 #include "../psxcommon.h"
 #include "wiiSXconfig.h"
+#ifdef HW_RVL
+#include <wiiuse/wpad.h>
+#include <wupc/wupc.h>
+#include <wiidrc/wiidrc.h>
+#endif
 #include "menu/MenuContext.h"
 
 extern u32 __di_check_ahbprot(void);
@@ -60,6 +65,20 @@ extern "C" {
 }
 #endif //WII
 
+#ifdef HW_RVL
+#include "MEM2.h"
+/* The memory cards and the font live at fixed MEM2 addresses (MEM2.h).
+ * Take that range out of libogc's MEM2 arena before anything can allocate
+ * from it, so no allocation can overlap the memory card images. Runs before
+ * the C++ static constructors (the font is set up in one). */
+__attribute__((constructor(101))) static void reserveMEM2Layout(void)
+{
+	u32 lo = (u32)SYS_GetArena2Lo();
+	if (lo < (u32)FONTWORK_HI)
+		SYS_SetArena2Lo((void*)FONTWORK_HI);
+}
+#endif
+
 /* function prototypes */
 extern "C" {
 int SysInit();
@@ -73,6 +92,7 @@ void SysCloseLibrary(void *lib);
 void SysUpdate();
 void SysRunGui();
 void SysMessage(char *fmt, ...);
+void LidInterrupt();
 }
 
 unsigned int* xfb[2] = { NULL, NULL };	/*** Framebuffers ***/
@@ -103,13 +123,16 @@ char printToScreen;
 char menuActive;
 char saveEnabled;
 char creditsScrolling;
-char padNeedScan=1;
-char wpadNeedScan=1;
-char shutdown = 0;
+// written from the retrace/power callbacks, read by the emulation loop
+volatile char padNeedScan=1;
+volatile char wpadNeedScan=1;
+volatile char wupcNeedScan=1;
+volatile char wiidrcNeedScan=1;
+volatile char shutdown = 0;
 char nativeSaveDevice;
 char saveStateDevice;
 char autoSave;
-signed char autoSaveLoaded = 0;
+signed char autoSaveLoaded = NATIVESAVEDEVICE_NONE;
 char screenMode = 0;
 char videoMode = 0;
 char fileSortMode = 1;
@@ -128,7 +151,7 @@ char smbPassWord[CONFIG_STRING_SIZE];
 char smbShareName[CONFIG_STRING_SIZE];
 char smbIpAddr[CONFIG_STRING_SIZE];
 
-int stop = 0;
+volatile int stop = 0;
 
 static struct {
 	const char* key;
@@ -329,8 +352,8 @@ void loadSettings(int argc, char *argv[])
 void ScanPADSandReset(u32 dummy) 
 {
 //	PAD_ScanPads();
-	padNeedScan = wpadNeedScan = 1;
-	if(!((*(u32*)0xCC003000)>>16))
+	padNeedScan = wpadNeedScan = wupcNeedScan = wiidrcNeedScan = 1;
+	if(!((*(volatile u32*)0xCC003000)>>16))
 		stop = 1;
 }
 
@@ -446,8 +469,10 @@ int main(int argc, char *argv[])
 	if(argc > 2 && argv[1] != NULL && argv[2] != NULL)
 	{
 		Autoboot = true;
-		strncpy(AutobootPath, argv[1], sizeof(AutobootPath));
-		strncpy(AutobootROM, argv[2], sizeof(AutobootROM));
+		strncpy(AutobootPath, argv[1], sizeof(AutobootPath) - 1);
+		strncpy(AutobootROM, argv[2], sizeof(AutobootROM) - 1);
+		AutobootPath[sizeof(AutobootPath) - 1] = '\0';
+		AutobootROM[sizeof(AutobootROM) - 1] = '\0';
 	}
 	else
 	{
@@ -469,9 +494,19 @@ int main(int argc, char *argv[])
 
 	#endif
 
-	control_info_init(); //Perform controller auto assignment at least once at startup.
+	// bring up the controller libraries before anything asks them about
+	// connected pads, then auto assign with the settings loaded
+	PAD_Init();
+#ifdef HW_RVL
+	CONF_Init();       // read-only access to the system settings, needed by WUPC
+	WUPC_Init();
+	WiiDRC_Init();
+	WPAD_Init();
+#endif
 
 	loadSettings(argc, argv);
+
+	control_info_init(); //Perform controller auto assignment at least once at startup.
 	MenuContext *menu = new MenuContext(vmode);
 	VIDEO_SetPostRetraceCallback (ScanPADSandReset);
 
@@ -513,26 +548,13 @@ int main(int argc, char *argv[])
 
 // loadISO loads an ISO file as current media to read from.
 int loadISOSwap(fileBrowser_file* file) {
-  
-  // Refresh file pointers
-	memset(&isoFile, 0, sizeof(fileBrowser_file));
-	memset(&cddaFile, 0, sizeof(fileBrowser_file));
-	memset(&subFile, 0, sizeof(fileBrowser_file));
-	
-	memcpy(&isoFile, file, sizeof(fileBrowser_file) );
-	
-	//might need to insert code here to trigger a lid open/close interrupt
-	if(CDR_open() < 0)
-		return -1;
-	CheckCdrom();
-	LoadCdrom();
-	return 0;
-}
+	fileBrowser_file oldIso;
 
+	// close the current image first, keeping its descriptor in case the
+	// new one can't be opened
+	memcpy(&oldIso, &isoFile, sizeof(fileBrowser_file));
+	CDR_close();
 
-// loadISO loads an ISO, resets the system and loads the save.
-int loadISO(fileBrowser_file* file) 
-{
 	// Refresh file pointers
 	memset(&isoFile, 0, sizeof(fileBrowser_file));
 	memset(&cddaFile, 0, sizeof(fileBrowser_file));
@@ -540,10 +562,38 @@ int loadISO(fileBrowser_file* file)
 	
 	memcpy(&isoFile, file, sizeof(fileBrowser_file) );
 	
+	if(CDR_open() < 0) {
+		memcpy(&isoFile, &oldIso, sizeof(fileBrowser_file));
+		CDR_open();
+		return -1;
+	}
+	CheckCdrom();
+	// The running game must see a disc change, not a reboot: open and close
+	// the lid instead of loading the new disc's executable (LoadCdrom would
+	// overwrite guest RAM and the CPU state)
+	cdOpenCase = 0;    // new disc in, lid closed again
+	LidInterrupt();    // report "shell was opened" to the game
+	return 0;
+}
+
+
+// loadISO loads an ISO, resets the system and loads the save.
+int loadISO(fileBrowser_file* file) 
+{
+	// close the running game before its file descriptors are replaced
 	if(hasLoadedISO) {
 		SysClose();	
 		hasLoadedISO = FALSE;
 	}
+	autoSaveLoaded = NATIVESAVEDEVICE_NONE;
+
+	// Refresh file pointers
+	memset(&isoFile, 0, sizeof(fileBrowser_file));
+	memset(&cddaFile, 0, sizeof(fileBrowser_file));
+	memset(&subFile, 0, sizeof(fileBrowser_file));
+	
+	memcpy(&isoFile, file, sizeof(fileBrowser_file) );
+	
 	if(SysInit() < 0)
 		return -1;
 	hasLoadedISO = TRUE;
@@ -613,7 +663,8 @@ void setOption(char* key, char* valuePointer){
 	
 	if(isString) {
 		char* p = valuePointer++;
-		while(*++p != '"');
+		while(*++p != '"')
+			if(*p == '\0') return;   // unterminated string: ignore the option
 		*p = 0;
 	} else
 		value = atoi(valuePointer);
@@ -634,7 +685,10 @@ void setOption(char* key, char* valuePointer){
 void handleConfigPair(char* kv){
 	char* vs = kv;
 	while(*vs != ' ' && *vs != '\t' && *vs != ':' && *vs != '=')
-			++vs;
+	{
+		if(*vs == '\0') return;   // no "key = value": not a setting
+		++vs;
+	}
 	*(vs++) = 0;
 	while(*vs == ' ' || *vs == '\t' || *vs == ':' || *vs == '=')
 			++vs;
@@ -673,10 +727,18 @@ int SysInit() {
 	emuLog = fopen("/PSXISOS/emu.log", "w");
 #endif
 	Config.Cpu = dynacore;  //cpu may have changed  
-	psxInit();
-	LoadPlugins();
-	if(OpenPlugins() < 0)
+	if(psxInit() < 0 || LoadPlugins() < 0) {
+		psxShutdown();
+		ReleasePlugins();
 		return -1;
+	}
+	if(OpenPlugins() < 0) {
+		// undo the partial start so the next attempt starts clean
+		ClosePlugins();
+		ReleasePlugins();
+		psxShutdown();
+		return -1;
+	}
   
 	//Init biosFile pointers and stuff
 	if(biosDevice != BIOSDEVICE_HLE) {
@@ -689,8 +751,13 @@ int SysInit() {
     		free(biosFile);
 	 	}
 		biosFile = (fileBrowser_file*)memalign(32,sizeof(fileBrowser_file));
+		if(biosFile == NULL) {
+			SysClose();
+			return -1;
+		}
 		memcpy(biosFile,biosFile_dir,sizeof(fileBrowser_file));
-		strcat(biosFile->name, "/SCPH1001.BIN");
+		strncat(biosFile->name, "/SCPH1001.BIN",
+		        sizeof(biosFile->name) - strlen(biosFile->name) - 1);
 		biosFile_init(biosFile);  //initialize the bios device (it might not be the same as ISO device)
 		Config.HLE = BIOS_USER_DEFINED;
 	} else {
@@ -718,7 +785,12 @@ void SysClose()
 #if defined (CPU_LOG) || defined(DMA_LOG) || defined(CDR_LOG) || defined(HW_LOG) || \
 	defined(BIOS_LOG) || defined(GTE_LOG) || defined(PAD_LOG)
 	if (emuLog != NULL) fclose(emuLog);
+	emuLog = NULL;
 #endif
+	if(biosFile) {
+		free(biosFile);
+		biosFile = NULL;
+	}
 }
 
 void SysPrintf(const char *fmt, ...) 
@@ -728,14 +800,14 @@ void SysPrintf(const char *fmt, ...)
 	char msg[512];
 
 	va_start(list, fmt);
-	vsprintf(msg, fmt, list);
+	vsnprintf(msg, sizeof(msg), fmt, list);
 	va_end(list);
 
 	//if (Config.PsxOut) printf ("%s", msg);
 	DEBUG_print(msg, DBG_USBGECKO);
 #if defined (CPU_LOG) || defined(DMA_LOG) || defined(CDR_LOG) || defined(HW_LOG) || \
 	defined(BIOS_LOG) || defined(GTE_LOG) || defined(PAD_LOG)
-	fprintf(emuLog, "%s", msg);
+	if (emuLog != NULL) fprintf(emuLog, "%s", msg);
 #endif
 #endif
 }
@@ -743,16 +815,20 @@ void SysPrintf(const char *fmt, ...)
 void *SysLoadLibrary(char *lib) 
 {
 	int i;
+	// handles are index + 1, so the first plugin isn't NULL ("not found")
 	for(i=0; i<NUM_PLUGINS; i++)
 		if((plugins[i].lib != NULL) && (!strcmp(lib, plugins[i].lib)))
-			return (void*)i;
+			return (void*)(i + 1);
 	return NULL;
 }
 
 void *SysLoadSym(void *lib, char *sym) 
 {
-	PluginTable* plugin = plugins + (int)lib;
+	int idx = (int)lib - 1;
+	PluginTable* plugin;
 	int i;
+	if(idx < 0 || idx >= NUM_PLUGINS) return NULL;
+	plugin = plugins + idx;
 	for(i=0; i<plugin->numSyms; i++)
 		if(plugin->syms[i].sym && !strcmp(sym, plugin->syms[i].sym))
 			return plugin->syms[i].pntr;

@@ -478,6 +478,7 @@ inline std::ostream& operator<<(std::ostream& o, const CDTime& cdt)
 inline std::istream& operator>>(std::istream& i, CDTime& cdt)
 {
    i >> cdt.MSF;
+   cdt.conversions = CDTime::msf; // only the MSF value is valid now
    cdt.convertTime();
    return i;
 }

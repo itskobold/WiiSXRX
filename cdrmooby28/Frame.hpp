@@ -50,9 +50,9 @@ public:
       return *this;
    }
    
-   int operator==(const Frame& r)
+   bool operator==(const Frame& r) const
    {
-      return memcmp(data, r.data, bytesPerFrame);
+      return memcmp(data, r.data, bytesPerFrame) == 0;
    }
 
    unsigned char* operator*() const

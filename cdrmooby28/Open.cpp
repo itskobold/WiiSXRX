@@ -87,7 +87,12 @@ void openIt(void)
    } catch(std::exception& e) {
 	   closeIt();
 	   moobyMessage(e.what());
-	   THROW(Exception(e.what()));
+	   Exception ex(e.what());
+	   THROW(ex);
+   } catch(...) {
+	   closeIt();
+	   Exception ex("Unknown error opening the disc image");
+	   THROW(ex);
    }
 }
 
@@ -97,7 +102,7 @@ long CALLBACK Mooby2CDRopen(void)
    mode = psemu;
    try {
 	   openIt();
-   } catch(Exception& e) {
+   } catch(...) {
 	   return PSE_CDR_ERR;
    }
    return PSE_CDR_ERR_SUCCESS;
@@ -108,7 +113,7 @@ int CD_Open(unsigned int* par)
    mode = fpse;
    try {
 	   openIt();
-   } catch(Exception& e) {
+   } catch(...) {
 	   return FPSE_ERR;
    }
    return FPSE_OK;
@@ -119,28 +124,43 @@ long CALLBACK Mooby2CDRshutdown(void)
    return Mooby2CDRclose();
 }
 
+/* None of the entry points below may let an exception escape into the C
+   code that calls them, and all of them have to cope with no disc open. */
+
 long CALLBACK Mooby2CDRplay(unsigned char * sector)
 {  
-   return theCD->playTrack(CDTime(sector, msfint));
+   if (!theCD) return -1;
+   try {
+      return theCD->playTrack(CDTime(sector, msfint));
+   } catch(...) {
+      return -1;
+   }
 }
 
 int CD_Play(unsigned char * sector)
 {
-   return theCD->playTrack(CDTime(sector, msfint));
+   return Mooby2CDRplay(sector);
 }
 
 long CALLBACK Mooby2CDRstop(void)
 {
-	return theCD->stopTrack();
+   if (!theCD) return -1;
+   try {
+      return theCD->stopTrack();
+   } catch(...) {
+      return -1;
+   }
 }
 
 int CD_Stop(void)
 {
-   return theCD->stopTrack();
+   return Mooby2CDRstop();
 }
 
 long CALLBACK Mooby2CDRgetStatus(struct CdrStat *stat) 
 {
+   if (!theCD) return -1;
+   try {
    if (theCD->isPlaying())
    {
       stat->Type = 0x02;
@@ -155,6 +175,9 @@ long CALLBACK Mooby2CDRgetStatus(struct CdrStat *stat)
    stat->Time[0] = intToBCD(now.m());
    stat->Time[1] = intToBCD(now.s());
    stat->Time[2] = intToBCD(now.f());
+   } catch(...) {
+      return -1;
+   }
    return 0;
 }
 
@@ -172,6 +195,7 @@ long CALLBACK Mooby2CDRinit(void)
 
 long CALLBACK Mooby2CDRgetTN(unsigned char *buffer)
 {
+   if (!theCD) return -1;
    buffer[0] = 1;
    if (tdtnformat == fsmint)
       buffer[1] = (char)theCD->getNumTracks();
@@ -182,6 +206,7 @@ long CALLBACK Mooby2CDRgetTN(unsigned char *buffer)
 
 int CD_GetTN(char* buffer)
 {
+   if (!theCD) return FPSE_ERR;
    buffer[1] = 1;
    buffer[2] = (char)theCD->getNumTracks();
    return FPSE_OK;
@@ -189,47 +214,73 @@ int CD_GetTN(char* buffer)
 
 unsigned char * CALLBACK Mooby2CDRgetBufferSub(void)
 {
+   if (!theCD) return NULL;
    return theCD->readSubchannelPointer();
 }
 
 unsigned char* CD_GetSeek(void)
 {
-   return theCD->readSubchannelPointer() + 12;
+   if (!theCD) return NULL;
+   unsigned char *p = theCD->readSubchannelPointer();
+   return p ? p + 12 : NULL;
 }
 
 long CALLBACK Mooby2CDRgetTD(unsigned char track, unsigned char *buffer)
 {
-   if (tdtnformat == fsmint)
-      memcpy(buffer, theCD->getTrackInfo(track).trackStart.getMSFbuf(tdtnformat), 3);
-   else
-      memcpy(buffer, theCD->getTrackInfo(BCDToInt(track)).trackStart.getMSFbuf(tdtnformat), 3);
+   if (!theCD) return -1;
+   try {
+      if (tdtnformat == fsmint)
+         memcpy(buffer, theCD->getTrackInfo(track).trackStart.getMSFbuf(tdtnformat), 3);
+      else
+         memcpy(buffer, theCD->getTrackInfo(BCDToInt(track)).trackStart.getMSFbuf(tdtnformat), 3);
+   } catch(...) {
+      return -1;
+   }
    return 0;
 }
 
 int CD_GetTD(char* result, int track)
 {
-	MSFTime now = theCD->getTrackInfo(BCDToInt(track)).trackStart.getMSF();
-   result[1] = now.m();
-   result[2] = now.s();
+   if (!theCD) return FPSE_ERR;
+   try {
+      MSFTime now = theCD->getTrackInfo(BCDToInt(track)).trackStart.getMSF();
+      result[1] = now.m();
+      result[2] = now.s();
+   } catch(...) {
+      return FPSE_ERR;
+   }
 
    return FPSE_OK;
 }
 
 long CALLBACK Mooby2CDRreadTrack(unsigned char *time)
 {
-   CDTime now(time, msfbcd);
-   theCD->moveDataPointer(now);
+   if (!theCD) return -1;
+   try {
+      CDTime now(time, msfbcd);
+      theCD->moveDataPointer(now);
+   } catch(...) {
+      return -1;
+   }
    return 0;
 }
 
 unsigned char* CD_Read(unsigned char* time)
 {
-   CDTime now(time, msfint);
-   theCD->moveDataPointer(now);
-   return theCD->readDataPointer() + 12;
+   if (!theCD) return NULL;
+   try {
+      CDTime now(time, msfint);
+      theCD->moveDataPointer(now);
+   } catch(...) {
+      return NULL;
+   }
+   unsigned char *p = theCD->readDataPointer();
+   return p ? p + 12 : NULL;
 }
 
 unsigned char * CALLBACK Mooby2CDRgetBuffer(void)
 {
-   return theCD->readDataPointer() + 12;
+   if (!theCD) return NULL;
+   unsigned char *p = theCD->readDataPointer();
+   return p ? p + 12 : NULL;
 }

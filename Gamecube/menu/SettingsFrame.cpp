@@ -104,7 +104,8 @@ void Func_SaveStateUSB();
 void Func_ReturnFromSettingsFrame();
 
 extern BOOL hasLoadedISO;
-extern int stop;
+
+extern volatile int stop;
 extern char menuActive;
 
 extern "C" {
@@ -116,6 +117,24 @@ void CheckCdrom();
 void LoadCdrom();
 void pauseAudio(void);  void pauseInput(void);
 void resumeAudio(void); void resumeInput(void);
+}
+
+/* Bring the system back up after SysClose() with the same game. If that
+ * fails, nothing is loaded any more: say so instead of running a half
+ * initialized system. */
+static void restartGame()
+{
+	if(SysInit() < 0) {
+		hasLoadedISO = FALSE;
+		Func_SetPlayGame();
+		menu::MessageBox::getInstance().setMessage("Failed to initialize system.\nTry loading an ISO.");
+		return;
+	}
+	CheckCdrom();
+	SysReset();
+	LoadCdrom();
+	Func_SetPlayGame();
+	menu::MessageBox::getInstance().setMessage("Game Reset");
 }
 
 #define NUM_FRAME_BUTTONS 54
@@ -344,6 +363,13 @@ struct TextBoxInfo
 SettingsFrame::SettingsFrame()
 		: activeSubmenu(SUBMENU_GENERAL)
 {
+	for (int i = 0; i < 4; i++)
+	{
+		previousButtonsGC[i] = 0;
+		previousButtonsWii[i] = 0;
+		previousButtonsWiiUPro[i] = 0;
+		previousButtonsWiiUGamepad[i] = 0;
+	}
 	for (int i = 0; i < NUM_FRAME_BUTTONS; i++)
 		FRAME_BUTTONS[i].button = new menu::Button(FRAME_BUTTONS[i].buttonStyle, &FRAME_BUTTONS[i].buttonString,
 										FRAME_BUTTONS[i].x, FRAME_BUTTONS[i].y,
@@ -541,7 +567,9 @@ void SettingsFrame::drawChildren(menu::Graphics &gfx)
 #ifdef HW_RVL
 		WPADData* wiiPad = menu::Input::getInstance().getWpad();
 #endif
-		for (int i=0; i<4; i++)
+		// a message box on top takes the input
+		const bool polling = !menu::MessageBox::getInstance().getActive();
+		for (int i=0; polling && i<4; i++)
 		{
 			u16 currentButtonsGC = PAD_ButtonsHeld(i);
 			if (currentButtonsGC ^ previousButtonsGC[i])
@@ -621,11 +649,11 @@ void SettingsFrame::drawChildren(menu::Graphics &gfx)
 					}
 				}
 			}
-			else if (WUPC_ButtonsHeld(i) ^ previousButtonsWii[i])
+			else if (WUPC_ButtonsHeld(i) ^ previousButtonsWiiUPro[i])
 			{
 				u32 wupcHeld = WUPC_ButtonsHeld(i);
-				u32 currentButtonsDownWii = (wupcHeld ^ previousButtonsWii[i]) & wupcHeld;
-				previousButtonsWii[i] = wupcHeld;
+				u32 currentButtonsDownWii = (wupcHeld ^ previousButtonsWiiUPro[i]) & wupcHeld;
+				previousButtonsWiiUPro[i] = wupcHeld;
 
 				if (currentButtonsDownWii & WPAD_CLASSIC_BUTTON_FULL_R)
 				{
@@ -648,13 +676,13 @@ void SettingsFrame::drawChildren(menu::Graphics &gfx)
 					break;
 				}
 			}
-			else if (i == 0 && WiiDRC_ButtonsHeld() ^ previousButtonsWii[i])
+			else if (i == 0 && (WiiDRC_ButtonsHeld() ^ previousButtonsWiiUGamepad[i]))
 			{
 				u16 wiidrcHeld = WiiDRC_ButtonsHeld();
-				u16 currentButtonsDownWii = (wiidrcHeld ^ previousButtonsWii[i]) & wiidrcHeld;
-				previousButtonsWii[i] = wiidrcHeld;
+				u16 currentButtonsDownWii = (wiidrcHeld ^ previousButtonsWiiUGamepad[i]) & wiidrcHeld;
+				previousButtonsWiiUGamepad[i] = wiidrcHeld;
 
-				if (currentButtonsDownWii & WIIDRC_BUTTON_ZL)
+				if (currentButtonsDownWii & WIIDRC_BUTTON_ZR)
 				{
 					//move to next tab
 					if (activeSubmenu < SUBMENU_SAVES)
@@ -664,7 +692,7 @@ void SettingsFrame::drawChildren(menu::Graphics &gfx)
 					}
 					break;
 				}
-				else if (currentButtonsDownWii & WIIDRC_BUTTON_ZR)
+				else if (currentButtonsDownWii & WIIDRC_BUTTON_ZL)
 				{
 					//move to the previous tab
 					if (activeSubmenu > SUBMENU_GENERAL)
@@ -723,14 +751,7 @@ void Func_CpuInterp()
 	int needInit = 0;
 	if(hasLoadedISO && dynacore != DYNACORE_INTERPRETER){ SysClose(); needInit = 1; }
 	dynacore = DYNACORE_INTERPRETER;
-	if(hasLoadedISO && needInit) {
-		SysInit();
-		CheckCdrom();
-		SysReset();
-		LoadCdrom();
-		Func_SetPlayGame();
-		menu::MessageBox::getInstance().setMessage("Game Reset");
-	}
+	if(hasLoadedISO && needInit) restartGame();
 }
 
 void Func_CpuDynarec()
@@ -742,14 +763,7 @@ void Func_CpuDynarec()
 	int needInit = 0;
 	if(hasLoadedISO && dynacore != DYNACORE_DYNAREC){ SysClose(); needInit = 1; }
 	dynacore = DYNACORE_DYNAREC;
-	if(hasLoadedISO && needInit) {
-		SysInit ();
-		CheckCdrom();
-		SysReset();
-		LoadCdrom();
-		Func_SetPlayGame();
-		menu::MessageBox::getInstance().setMessage("Game Reset");
-	}
+	if(hasLoadedISO && needInit) restartGame();
 }
 
 void Func_BiosSelectHLE()
@@ -761,14 +775,7 @@ void Func_BiosSelectHLE()
 	int needInit = 0;
 	if(hasLoadedISO && biosDevice != BIOSDEVICE_HLE){ SysClose(); needInit = 1; }
 	biosDevice = BIOSDEVICE_HLE;
-	if(hasLoadedISO && needInit) {
-		SysInit ();
-		CheckCdrom();
-		SysReset();
-		LoadCdrom();
-		Func_SetPlayGame();
-		menu::MessageBox::getInstance().setMessage("Game Reset");
-	}
+	if(hasLoadedISO && needInit) restartGame();
 }
 
 int checkBiosExists(int testDevice)
@@ -803,14 +810,7 @@ void Func_BiosSelectSD()
 		biosDevice = BIOSDEVICE_SD;
 		FRAME_BUTTONS[8].button->setSelected(true);
 	}
-	if(hasLoadedISO && needInit) {
-		SysInit ();
-		CheckCdrom();
-		SysReset();
-		LoadCdrom();
-		Func_SetPlayGame();
-		menu::MessageBox::getInstance().setMessage("Game Reset");
-	}
+	if(hasLoadedISO && needInit) restartGame();
 }
 
 void Func_BiosSelectUSB()
@@ -830,14 +830,7 @@ void Func_BiosSelectUSB()
 		biosDevice = BIOSDEVICE_USB;
 		FRAME_BUTTONS[9].button->setSelected(true);
 	}
-	if(hasLoadedISO && needInit) {
-		SysInit ();
-		CheckCdrom();
-		SysReset();
-		LoadCdrom();
-		Func_SetPlayGame();
-		menu::MessageBox::getInstance().setMessage("Game Reset");
-	}
+	if(hasLoadedISO && needInit) restartGame();
 }
 
 void Func_BiosSelectDVD()
@@ -878,13 +871,16 @@ void Func_ExecuteBios()
 	if(hasLoadedISO) {
 		//TODO: Implement yes/no that current game will be reset
 		SysClose();
+		hasLoadedISO = FALSE;
 	}
 
 	//TODO: load/save memcards here
 	if(SysInit() < 0) {
+		Func_SetPlayGame();
 		menu::MessageBox::getInstance().setMessage("Failed to initialize system.\nTry loading an ISO.");
 		return;
 	}
+	hasLoadedISO = TRUE;   // the system is up and must be closed before the next load
 	CheckCdrom();
 	SysReset();
 	pauseRemovalThread();
@@ -906,11 +902,16 @@ void Func_SaveSettingsSD()
 	int (*configFile_init)(fileBrowser_file*) = fileBrowser_libfat_init;
 	configFile_file = &saveDir_libfat_Default;
 	struct stat s;
+	// mount the device first: the directory can't be found on an unmounted one
+	if(!configFile_init(configFile_file)) {
+		menu::MessageBox::getInstance().setMessage("Error saving settings to SD");
+		return;
+	}
 	if (stat("sd:/wiisxrx/", &s)) {
 		menu::MessageBox::getInstance().setMessage("Error opening directory sd:/wiisxrx");
 		return;
 	}
-	if(configFile_init(configFile_file)) {                //only if device initialized ok
+	{                //device initialized ok
 		FILE* f = fopen( "sd:/wiisxrx/settingsRX.cfg", "wb" );  //attempt to open file
 		if(f) {
 			writeConfig(f);                                   //write out the config
@@ -928,11 +929,16 @@ void Func_SaveSettingsUSB()
 	int (*configFile_init)(fileBrowser_file*) = fileBrowser_libfat_init;
 	configFile_file = &saveDir_libfat_USB;
 	struct stat s;
+	// mount the device first: the directory can't be found on an unmounted one
+	if(!configFile_init(configFile_file)) {
+		menu::MessageBox::getInstance().setMessage("Error saving settings to USB");
+		return;
+	}
 	if (stat("usb:/wiisxrx/", &s)) {
 		menu::MessageBox::getInstance().setMessage("Error opening directory usb:/wiisxrx");
 		return;
 	}
-	if(configFile_init(configFile_file)) {                //only if device initialized ok
+	{                //device initialized ok
 		FILE* f = fopen( "usb:/wiisxrx/settingsRX.cfg", "wb" ); //attempt to open file
 		if(f) {
 			writeConfig(f);                                   //write out the config

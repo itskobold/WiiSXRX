@@ -26,10 +26,10 @@
 #include "cdrom.h"
 
 void psxHwReset() {
-    if (Config.Sio) psxHu32ref(0x1070) |= SWAP32(0x80);
-    if (Config.SpuIrq) psxHu32ref(0x1070) |= SWAP32(0x200);
-
 	memset(psxH, 0, 0x10000);
+
+	if (Config.Sio) psxHu32ref(0x1070) |= SWAP32(0x80);
+	if (Config.SpuIrq) psxHu32ref(0x1070) |= SWAP32(0x200);
 
 	mdecInit(); //intialize mdec decoder
 	cdrReset();
@@ -41,6 +41,13 @@ u8 psxHwRead8(u32 add) {
 
 	switch (add) {
 		case 0x1f801040: hard = sioRead8();break; 
+		case 0x1f801044: hard = (unsigned char)(StatReg & 0xff); break;
+		case 0x1f801045: hard = (unsigned char)(StatReg >> 8); break;
+		case 0x1f801048: hard = (unsigned char)(ModeReg & 0xff); break;
+		case 0x1f80104a: hard = (unsigned char)(CtrlReg & 0xff); break;
+		case 0x1f80104b: hard = (unsigned char)(CtrlReg >> 8); break;
+		case 0x1f80104e: hard = (unsigned char)(BaudReg & 0xff); break;
+		case 0x1f80104f: hard = (unsigned char)(BaudReg >> 8); break;
       //  case 0x1f801050: hard = serial_read8(); break;//for use of serial port ignore for now
 		case 0x1f801800: hard = cdrRead0(); break;
 		case 0x1f801801: hard = cdrRead1(); break;
@@ -200,6 +207,12 @@ u32 psxHwRead32(u32 add) {
 			PAD_LOG("sio read32 ;ret = %lx\n", hard);
 #endif
 			return hard;
+		case 0x1f801044:
+			return StatReg;
+		case 0x1f801048:
+			return ModeReg | ((u32)CtrlReg << 16);
+		case 0x1f80104c:
+			return (u32)BaudReg << 16;
 			
 	//	case 0x1f801050: hard = serial_read32(); break;//serial port
 #ifdef PSXHW_LOG
@@ -401,7 +414,7 @@ void psxHwWrite16(u32 add, u16 value) {
 #endif
 			if (Config.Sio) psxHu16ref(0x1070) |= SWAPu16(0x80);
 			if (Config.SpuIrq) psxHu16ref(0x1070) |= SWAPu16(0x200);
-			psxHu16ref(0x1070) &= SWAPu16((psxHu16(0x1074) & value));
+			psxHu16ref(0x1070) &= SWAPu16(value);
 			return;
 
 		case 0x1f801074:
@@ -491,9 +504,9 @@ void psxHwWrite32(u32 add, u32 value) {
 	switch (add) {
 	    case 0x1f801040:
 			sioWrite8((unsigned char)value);
-			sioWrite8((unsigned char)((value&0xff) >>  8));
-			sioWrite8((unsigned char)((value&0xff) >> 16));
-			sioWrite8((unsigned char)((value&0xff) >> 24));
+			sioWrite8((unsigned char)((value >>  8) & 0xff));
+			sioWrite8((unsigned char)((value >> 16) & 0xff));
+			sioWrite8((unsigned char)((value >> 24) & 0xff));
 #ifdef PAD_LOG
 			PAD_LOG("sio write32 %lx\n", value);
 #endif
@@ -512,7 +525,7 @@ void psxHwWrite32(u32 add, u32 value) {
 #endif
 			if (Config.Sio) psxHu32ref(0x1070) |= SWAPu32(0x80);
 			if (Config.SpuIrq) psxHu32ref(0x1070) |= SWAPu32(0x200);
-			psxHu32ref(0x1070) &= SWAPu32((psxHu32(0x1074) & value));
+			psxHu32ref(0x1070) &= SWAPu32(value);
 			return;
 		case 0x1f801074:
 #ifdef PSXHW_LOG
@@ -631,8 +644,19 @@ void psxHwWrite32(u32 add, u32 value) {
 			PSXHW_LOG("DMA ICR 32bit write %lx\n", value);
 #endif
 		{
-			u32 tmp = (~value) & SWAPu32(HW_DMA_ICR);
-			HW_DMA_ICR = SWAPu32(((tmp ^ value) & 0xffffff) ^ tmp);
+			u32 old = SWAPu32(HW_DMA_ICR);
+			// bits 0-23 are written, bits 24-30 are acknowledged by writing 1
+			u32 tmp = (value & 0x00ffffff) | (old & ~value & 0x7f000000);
+			// bit 31: master IRQ flag = force (15) || (master enable (23) && (enable & flags))
+			if ((tmp & 0x8000) ||
+			    ((tmp & 0x00800000) && (((tmp >> 16) & (tmp >> 24)) & 0x7f))) {
+				tmp |= 0x80000000;
+				if (!(old & 0x80000000)) {
+					psxHu32ref(0x1070) |= SWAPu32(8);
+					psxRegs.interrupt |= 0x80000000;
+				}
+			}
+			HW_DMA_ICR = SWAPu32(tmp);
 			return;
 		}
 

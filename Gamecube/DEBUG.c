@@ -72,7 +72,7 @@ void DEBUG_print(char* string,int pos){
 		}
 		else if(pos == DBG_SDGECKOOPEN) {
 #ifdef SDPRINT
-			if(!f && printToSD)
+			if(!fdebug && printToSD)
 				fdebug = fopen( dump_filename, "wb" );
 #endif
 		}
@@ -93,15 +93,15 @@ void DEBUG_print(char* string,int pos){
 		}
 		else if(pos == DBG_SDGECKOPRINT) {			
 #ifdef SDPRINT
-			if(!f || (printToSD == 0))
+			if(!fdebug || (printToSD == 0))
 				return;
-			fwrite(string, 1, strlen(string), f);
+			fwrite(string, 1, strlen(string), fdebug);
 #endif
 		}
-		else {
+		else if(pos >= 0 && pos < DEBUG_TEXT_HEIGHT) {
 			memset(text[pos],0,DEBUG_TEXT_WIDTH);
-			strncpy(text[pos], string, DEBUG_TEXT_WIDTH);
-			memset(text[DEBUG_TEXT_WIDTH-1],0,1);
+			strncpy(text[pos], string, DEBUG_TEXT_WIDTH - 1);
+			text[pos][DEBUG_TEXT_WIDTH-1] = '\0';
 			texttimes[pos] = gettime();
 		}
 	#endif
@@ -115,6 +115,8 @@ unsigned int avge_counter[MAX_STATS];
 void DEBUG_stats(int stats_id, char *info, unsigned int stats_type, unsigned int adjustment_value) 
 {
 	#ifdef SHOW_DEBUG
+	if(stats_id < 0 || stats_id >= MAX_STATS)
+		return;
 	switch(stats_type)
 	{
 		case STAT_TYPE_ACCUM:	//accumulate
@@ -125,14 +127,13 @@ void DEBUG_stats(int stats_id, char *info, unsigned int stats_type, unsigned int
 			stats_buffer[stats_id] += adjustment_value;
 			break;
 		case STAT_TYPE_CLEAR:
-			if(stats_type & STAT_TYPE_AVGE)
-				avge_counter[stats_id] = 0;
+			avge_counter[stats_id] = 0;
 			stats_buffer[stats_id] = 0;
 			break;
 		
 	}
 	unsigned int value = stats_buffer[stats_id];
-	if(stats_type == STAT_TYPE_AVGE) value /= avge_counter[stats_id];
+	if(stats_type == STAT_TYPE_AVGE && avge_counter[stats_id]) value /= avge_counter[stats_id];
 	
 	sprintf(txtbuffer,"%s [ %u ]", info, value);
 	DEBUG_print(txtbuffer,DBG_STATSBASE+stats_id);

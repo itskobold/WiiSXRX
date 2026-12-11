@@ -185,6 +185,37 @@ char *biosC0n[256] = {
 #define Rv0 ((char*)SANE_PSXM(v0))
 #define Rsp ((char*)SANE_PSXM(sp))
 
+/* Host pointer for a guest address when at least 'len' bytes can be
+ * accessed there, NULL otherwise (unmapped address or buffer too short). */
+/* Non-zero if [p, p+len) lies inside the psxM buffer (RAM, parallel port, scratchpad) */
+static __inline int psxMemAvailPtrOk(const u8 *p, u32 len) {
+	return p >= (u8*)psxM && p + len <= (u8*)psxM + 0x220000;
+}
+
+static __inline u8 *psxPtr(u32 addr, u32 len) {
+	u8 *p = PSXM(addr);
+	if (p == NULL || psxMemAvail(addr) < len) return NULL;
+	return p;
+}
+
+/* Copy a guest NUL-terminated string (at most outlen-1 chars) to out.
+ * Returns 0 (and an empty string) if the address is unmapped. */
+static int psxGetStr(u32 addr, char *out, u32 outlen) {
+	const char *p = (const char *)PSXM(addr);
+	u32 avail = psxMemAvail(addr), n = 0;
+	out[0] = 0;
+	if (p == NULL) return 0;
+	while (n < outlen - 1 && n < avail && p[n]) { out[n] = p[n]; n++; }
+	out[n] = 0;
+	return 1;
+}
+
+/* memory card file name of a "buXX:NAME" path (the 21-byte directory field) */
+static void mcdGetName(const char *path, char *name) {
+	memset(name, 0, 21);
+	if (strlen(path) > 5) strncpy(name, path + 5, 20);
+}
+
 
 
 typedef struct _malloc_chunk {
@@ -450,11 +481,22 @@ void psxBios_strpbrk() { // 0x20
 void psxBios_strspn()  { v0 = strspn ((char *)Ra0, (char *)Ra1); pc0 = ra;}/*21*/ 
 void psxBios_strcspn() { v0 = strcspn((char *)Ra0, (char *)Ra1); pc0 = ra;}/*22*/ 
 
+static u32 strtok_base = 0; // guest address of the string being tokenized
+
 void psxBios_strtok() { // 0x23
-	char *pcA0 = (char *)Ra0;
-	char *pcRet = strtok(pcA0, (char *)Ra1);
+	char *pcA0, *pcBase, *pcRet;
+
+	// strtok(NULL, delim) continues with the previous string
+	if (a0 != 0) strtok_base = a0;
+	pcBase = strtok_base ? (char *)PSXM(strtok_base) : NULL;
+	pcA0 = a0 ? pcBase : NULL;
+	if (pcBase == NULL || PSXM(a1) == NULL) {
+		v0 = 0; pc0 = ra;
+		return;
+	}
+	pcRet = strtok(pcA0, (char *)Ra1);
 	if(pcRet)
-		v0 = a0 + pcRet - pcA0;
+		v0 = strtok_base + (pcRet - pcBase);
 	else
 		v0 = 0;
     pc0 = ra;
@@ -496,35 +538,54 @@ void psxBios_srand() { // 30
 	srand(a0); pc0 = ra;
 }
 
+/* The heap lives in PSX RAM; chunk headers are stored in guest byte order
+ * and their links (fd/bk) are host pointers into psxM, as set by InitHeap. */
+static __inline int heapChunkOk(malloc_chunk *c) {
+	return (u8*)c >= (u8*)psxM && (u8*)c + sizeof(malloc_chunk) <= (u8*)psxM + 0x200000;
+}
+
 void psxBios_malloc() { // 33
 	malloc_chunk *chunk;
 	malloc_chunk *fd;
+	u32 size, csize;
+	int guard = 0;
 
 #ifdef PSXBIOS_LOG
 	PSXBIOS_LOG("psxBios_%s\n", biosA0n[0x33]);
 #endif
 
-	chunk = (malloc_chunk *)heap_addr;
-	if (chunk == NULL) { v0 = 0; return; }
+	v0 = 0;
+	pc0 = ra;
 
-	for (; ((a0 > SWAP32(chunk->size)) || chunk->stat == SWAP32(INUSE)) || (chunk->fd != NULL); chunk = (malloc_chunk *)SWAP32((unsigned long)chunk->fd));
-//printf ("chunk %lx\n",chunk->size);
+	chunk = (malloc_chunk *)heap_addr;
+	if (chunk == NULL || !heapChunkOk(chunk)) return;
+
+	size = (a0 + 3) & ~3; // keep the chunks word aligned
+
+	// first fit: a free chunk big enough for the block and a new header
+	while (SWAP32(chunk->stat) == INUSE ||
+	       SWAP32(chunk->size) < size + sizeof(malloc_chunk)) {
+		chunk = (malloc_chunk *)SWAP32((unsigned long)chunk->fd);
+		if (chunk == NULL || !heapChunkOk(chunk) || ++guard > 0x10000) return; // out of memory
+	}
+
 	/* split free chunk */
-	fd = chunk + sizeof(malloc_chunk) + a0;
-	fd->stat = SWAP32(chunk->stat);
-	fd->size = SWAP32(chunk->size - a0);
-	fd->fd = (malloc_chunk *)SWAP32((unsigned long)chunk->fd);
+	csize = SWAP32(chunk->size);
+	fd = (malloc_chunk *)((u8 *)chunk + sizeof(malloc_chunk) + size);
+	if (!heapChunkOk(fd)) return;
+	fd->stat = 0;
+	fd->size = SWAP32(csize - size - sizeof(malloc_chunk));
+	fd->fd = chunk->fd;
 	fd->bk = (malloc_chunk *)SWAP32((unsigned long)chunk);
 
 	/* set new chunk */
 	chunk->stat = SWAP32(INUSE);
-	chunk->size = SWAP32(a0);
+	chunk->size = SWAP32(size);
 	chunk->fd = (malloc_chunk *)SWAP32((unsigned long)fd);
 
 	v0 = ((unsigned long)chunk - (unsigned long)psxM) + sizeof(malloc_chunk);
 	v0|= 0x80000000;
 //	printf ("malloc %lx,%lx\n", v0, a0);
-	pc0 = ra;
 }
 
 void psxBios_InitHeap() { // 39
@@ -534,6 +595,11 @@ void psxBios_InitHeap() { // 39
 	PSXBIOS_LOG("psxBios_%s\n", biosA0n[0x39]);
 #endif
 
+	heap_addr = NULL;
+	if (psxPtr(a0, sizeof(malloc_chunk)) == NULL || !heapChunkOk((malloc_chunk *)PSXM(a0))) {
+		pc0 = ra;
+		return;
+	}
 	heap_addr = (u32*)Ra0;
 
 	chunk = (malloc_chunk *)heap_addr;
@@ -552,75 +618,90 @@ void psxBios_getchar(){ v0 = getchar(); pc0=ra;} //0x3b
 
 void psxBios_printf() { // 3f
 	char tmp[1024];
-	char tmp2[1024];
-	unsigned long save[4];
-	char *ptmp = tmp;
+	char tmp2[64];
+	u32 save[4];
+	u8 *stack = psxPtr(sp, 4*4);
+	const char *fmt = (const char *)PSXM(a0);
+	u32 fmtlen = psxMemAvail(a0);
 	int n=1, i=0, j, t;
+	int pos = 0;
 
-	memcpy(save, (char*)SANE_PSXM(sp), 4*4);
+	pc0 = ra;
+	// the output is only for debugging: never read or write outside guest memory
+	if (stack == NULL || fmt == NULL) return;
+
+	memcpy(save, stack, 4*4);
 	psxMu32ref(sp) = SWAP32((u32)a0);
 	psxMu32ref(sp + 4) = SWAP32((u32)a1);
 	psxMu32ref(sp + 8) = SWAP32((u32)a2);
 	psxMu32ref(sp + 12) = SWAP32((u32)a3);
 
-	while (Ra0[i]) {
-		switch (Ra0[i]) {
+#define PRINTF_ROOM ((int)sizeof(tmp) - pos)
+#define PRINTF_ADD(...) do { if (PRINTF_ROOM > 1) { \
+		int _r = snprintf(tmp + pos, PRINTF_ROOM, __VA_ARGS__); \
+		if (_r > 0) pos += (_r < PRINTF_ROOM) ? _r : PRINTF_ROOM - 1; } } while (0)
+
+	while ((u32)i < fmtlen && fmt[i] && PRINTF_ROOM > 1) {
+		switch (fmt[i]) {
 			case '%':
 				j = 0;
 				tmp2[j++] = '%';
 _start:
-				switch (Ra0[++i]) {
+				if ((u32)(i + 1) >= fmtlen || fmt[i + 1] == 0) { i++; break; } // trailing '%'
+				switch (fmt[++i]) {
 					case '.':
 					case 'l':
-						tmp2[j++] = Ra0[i]; goto _start;
+						if (j < (int)sizeof(tmp2) - 2) tmp2[j++] = fmt[i];
+						goto _start;
 					default:
-						if (Ra0[i] >= '0' && Ra0[i] <= '9') {
-							tmp2[j++] = Ra0[i];
+						if (fmt[i] >= '0' && fmt[i] <= '9') {
+							if (j < (int)sizeof(tmp2) - 2) tmp2[j++] = fmt[i];
 							goto _start;
 						}
 						break;
 				}
-				tmp2[j++] = Ra0[i];
+				tmp2[j++] = fmt[i];
 				tmp2[j] = 0;
 
-				switch (Ra0[i]) {
+				t = sp + n * 4;
+				switch (fmt[i]) {
 					case 'f': case 'F':
-                                                t = sp + n * 4;
-						ptmp+= sprintf(ptmp, tmp2, (float)psxMu32(t)); n++; break;
+						PRINTF_ADD(tmp2, (double)(float)psxMu32(t)); n++; break;
 					case 'a': case 'A':
 					case 'e': case 'E':
 					case 'g': case 'G':
-                                                t = sp + n * 4;
-						ptmp+= sprintf(ptmp, tmp2, (double)psxMu32(t)); n++; break;
+						PRINTF_ADD(tmp2, (double)psxMu32(t)); n++; break;
 					case 'p':
 					case 'i':
 					case 'd': case 'D':
 					case 'o': case 'O':
 					case 'x': case 'X':
-                                                t = sp + n * 4;
-						ptmp+= sprintf(ptmp, tmp2, (unsigned int)psxMu32(t)); n++; break;
+						PRINTF_ADD(tmp2, (unsigned int)psxMu32(t)); n++; break;
 					case 'c':
-                                                t = sp + n * 4;
-						ptmp+= sprintf(ptmp, tmp2, (unsigned char)psxMu32(t)); n++; break;
-					case 's':
-                                                t = sp + n * 4;
-						ptmp+= sprintf(ptmp, tmp2, (char*)PSXM(psxMu32(t))); n++; break;
+						PRINTF_ADD(tmp2, (unsigned char)psxMu32(t)); n++; break;
+					case 's': {
+						u32 saddr = psxMu32(t);
+						const char *str = (const char *)PSXM(saddr);
+						u32 slen = psxMemAvail(saddr);
+						if (str == NULL || memchr(str, 0, slen) == NULL) str = "(null)";
+						PRINTF_ADD(tmp2, str); n++; break;
+					}
 					case '%':
-						*ptmp++ = Ra0[i]; break;
+						tmp[pos++] = '%'; break;
 				}
 				i++;
 				break;
 			default:
-				*ptmp++ = Ra0[i++];
+				tmp[pos++] = fmt[i++];
 		}
 	}
-	*ptmp = 0;
+	tmp[pos < (int)sizeof(tmp) ? pos : (int)sizeof(tmp) - 1] = 0;
+#undef PRINTF_ADD
+#undef PRINTF_ROOM
 
-	memcpy((char*)SANE_PSXM(sp), save, 4*4);
+	memcpy(stack, save, 4*4);
 
 	//SysPrintf(tmp);
-
-	pc0 = ra;
 }
 
 /*
@@ -634,7 +715,9 @@ void psxBios_Load() { // 42
 	PSXBIOS_LOG("psxBios_%s: %s, %x\n", biosA0n[0x42], Ra0, a1);
 #endif
 
-	if (LoadCdromFile(Ra0, &eheader) == 0) {
+	if (PSXM(a0) != NULL && memchr(Ra0, 0, psxMemAvail(a0)) != NULL &&
+	    psxPtr(a1, sizeof(EXEC)) != NULL &&
+	    LoadCdromFile(Ra0, &eheader) == 0) {
 		memcpy(Ra1, ((char*)&eheader)+16, sizeof(EXEC));
 		v0 = 1;
 	} else v0 = 0;
@@ -647,8 +730,13 @@ void psxBios_Load() { // 42
  */
 
 void psxBios_Exec() { // 43
-	EXEC *header = (EXEC*)Ra0;
+	EXEC *header = (EXEC*)psxPtr(a0, sizeof(EXEC));
 	u32 tmp;
+
+	if (header == NULL) {
+		v0 = 0; pc0 = ra;
+		return;
+	}
 
 #ifdef PSXBIOS_LOG
 	PSXBIOS_LOG("psxBios_%s: %x, %x, %x\n", biosA0n[0x43], a0, a1, a2);
@@ -656,7 +744,6 @@ void psxBios_Exec() { // 43
 
 	header->_sp = SWAP32(sp);
 	header->_fp = SWAP32(fp);
-	header->_sp = SWAP32(sp);
 	header->_gp = SWAP32(gp);
 	header->ret = SWAP32(ra);
 	header->base = SWAP32(s0);
@@ -698,11 +785,18 @@ void psxBios_GPU_dw() { // 0x46
 	GPU_writeData((a1<<16)|(a0&0xffff));
 	GPU_writeData((a3<<16)|(a2&0xffff));
 	size = (a2*a3+1)/2;
-	ptr = (long*)PSXM(Rsp[4]);  //that is correct?
-	do {
+	// 5th argument (source address) is on the stack at sp+16
+	{
+		u32 src = psxMu32(sp + 16);
+		u32 avail = psxMemAvail(src) / 4;
+		ptr = (long*)PSXM(src);
+		if (ptr == NULL) size = 0;
+		if (size > 0 && (u32)size > avail) size = avail;
+	}
+	while (size-- > 0) {
 		GPU_writeData(SWAP32(*ptr));
                 ptr++;
-	} while(--size);
+	}
 
 	pc0 = ra;
 }  
@@ -717,7 +811,7 @@ void psxBios_mem2vram() { // 0x47
 	GPU_writeStatus(0x04000002);
 	psxHwWrite32(0x1f8010f4,0);
 	psxHwWrite32(0x1f8010f0,psxHwRead32(0x1f8010f0)|0x800);
-	psxHwWrite32(0x1f8010a0,(unsigned long)Rsp[4]);//might have a buggy...
+	psxHwWrite32(0x1f8010a0,psxMu32(sp + 16)); // 5th argument: source address
 	psxHwWrite32(0x1f8010a4,((size/16)<<16)|16);
 	psxHwWrite32(0x1f8010a8,0x01000201);
 
@@ -737,7 +831,9 @@ void psxBios_GPU_cw() { // 0x49
 void psxBios_GPU_cwb() { // 0x4a
 	long *ptr = (long*)Ra0;
 	int size = a1;
-	while(size--) {
+	if (PSXM(a0) == NULL) size = 0;
+	if (size > 0 && (u32)size > psxMemAvail(a0) / 4) size = psxMemAvail(a0) / 4;
+	while(size-- > 0) {
 		GPU_writeData(SWAP32(*ptr));
                 ptr++;
 	}
@@ -751,15 +847,16 @@ void psxBios_GPU_SendPackets() { //4b:
 	psxHwWrite32(0x1f8010f0,psxHwRead32(0x1f8010f0)|0x800);
 	psxHwWrite32(0x1f8010a0,a0);
 	psxHwWrite32(0x1f8010a4,0);
-	psxHwWrite32(0x1f8010a8,0x010000401);
+	psxHwWrite32(0x1f8010a8,0x01000401);
 	pc0 = ra;
 }
 
 void psxBios_sys_a0_4c() { // 0x4c GPU relate
 	psxHwWrite32(0x1f8010a8,0x00000401);
-	GPU_writeData(0x0400000);
-	GPU_writeData(0x0200000);
-	GPU_writeData(0x0100000);
+	// GP1 commands: DMA off, ack IRQ, reset command buffer
+	GPU_writeStatus(0x04000000);
+	GPU_writeStatus(0x02000000);
+	GPU_writeStatus(0x01000000);
 
 	pc0 = ra;
 }
@@ -1051,7 +1148,10 @@ void psxBios_OpenTh() { // 0e
 
 	for (th=1; th<8; th++)
 		if (Thread[th].status == 0) break;
-	if (th>7) return; //No threads available?
+	if (th>7) { //No threads available?
+		v0 = 0xffffffff; pc0 = ra;
+		return;
+	}
 
 #ifdef PSXBIOS_LOG
 	PSXBIOS_LOG("psxBios_%s: %x\n", biosB0n[0x0e], th);
@@ -1076,7 +1176,7 @@ void psxBios_CloseTh() { // 0f
 	PSXBIOS_LOG("psxBios_%s: %x\n", biosB0n[0x0f], th);
 #endif
 
-	if (Thread[th].status == 0) {
+	if (th >= 8 || Thread[th].status == 0) {
 		v0 = 0;
 	} else {
 		Thread[th].status = 0;
@@ -1097,7 +1197,7 @@ void psxBios_ChangeTh() { // 10
 //	PSXBIOS_LOG("psxBios_%s: %x\n", biosB0n[0x10], th);
 #endif
 
-	if (Thread[th].status == 0 || CurThread == th) {
+	if (th >= 8 || Thread[th].status == 0 || CurThread == th) {
 		v0 = 0;
 
 		pc0 = ra;
@@ -1122,10 +1222,17 @@ void psxBios_InitPAD() { // 0x12
 	PSXBIOS_LOG("psxBios_%s\n", biosB0n[0x12]);
 #endif
 
-	pad_buf1 = (char*)Ra0;
-	pad_buf1len = a1;
-	pad_buf2 = (char*)Ra2;
-	pad_buf2len = a3;
+	// a NULL buffer (unused port) must stay NULL, not map to psxM[0]
+	// a NULL buffer (unused port) must stay NULL, not map to psxM[0];
+	// PADpoll writes at most 34 bytes and never past the given length
+	pad_buf1 = a0 ? (char*)PSXM(a0) : NULL;
+	pad_buf1len = ((u32)a1 == 0 || (u32)a1 > 34) ? 34 : a1;
+	pad_buf2 = a2 ? (char*)PSXM(a2) : NULL;
+	pad_buf2len = ((u32)a3 == 0 || (u32)a3 > 34) ? 34 : a3;
+	if (pad_buf1 && (u32)pad_buf1len > psxMemAvailW(a0)) pad_buf1len = psxMemAvailW(a0);
+	if (pad_buf2 && (u32)pad_buf2len > psxMemAvailW(a2)) pad_buf2len = psxMemAvailW(a2);
+	if (pad_buf1len <= 0) pad_buf1 = NULL;
+	if (pad_buf2len <= 0) pad_buf2 = NULL;
 
 	v0 = 1; pc0 = ra;
 }
@@ -1199,7 +1306,7 @@ void psxBios_HookEntryInt() { // 19
 	PSXBIOS_LOG("psxBios_%s\n", biosB0n[0x19]);
 #endif
 
-	jmp_int = (u32*)Ra0;
+	jmp_int = (u32*)psxPtr(a0, 12*4);
 	pc0 = ra;
 }
 
@@ -1222,14 +1329,15 @@ void psxBios_UnDeliverEvent() { // 0x20
 }
 
 #define buopen(slot) { \
-	strcpy(FDesc[1 + slot].name, Ra0+5); \
+	memset(FDesc[1 + slot].name, 0, sizeof(FDesc[1 + slot].name)); \
+	strncpy(FDesc[1 + slot].name, fname, 20); \
 	FDesc[1 + slot].offset = 0; \
 	FDesc[1 + slot].mode   = a1; \
  \
 	for (i=1; i<16; i++) { \
 		ptr = Mcd##slot##Data + 128 * i; \
 		if ((*ptr & 0xF0) != 0x50) continue; \
-		if (strcmp(FDesc[1 + slot].name, ptr+0xa)) continue; \
+		if (strncmp(FDesc[1 + slot].name, ptr+0xa, 21)) continue; \
 		FDesc[1 + slot].mcfile = i; \
 		/*SysPrintf("open %s\n", ptr+0xa);*/ \
 		v0 = 1 + slot; \
@@ -1248,7 +1356,8 @@ void psxBios_UnDeliverEvent() { // 0x20
 			ptr[7] = 0x00; \
 			ptr[8] = 'B'; \
 			ptr[9] = 'I'; \
-			strcpy(ptr+0xa, FDesc[1 + slot].name); \
+			memset(ptr+0xa, 0, 21); \
+			strncpy(ptr+0xa, FDesc[1 + slot].name, 20); \
 			for (j=0; j<127; j++) xor^= ptr[j]; \
 			ptr[127] = xor; \
 			FDesc[1 + slot].mcfile = i; \
@@ -1267,18 +1376,21 @@ void psxBios_UnDeliverEvent() { // 0x20
 void psxBios_open() { // 0x32
 	int i;
 	char *ptr;
+	char path[64], fname[21];
 
 #ifdef PSXBIOS_LOG
 	PSXBIOS_LOG("psxBios_%s: %s,%x\n", biosB0n[0x32], Ra0, a1);
 #endif
 
 	v0 = -1;
+	psxGetStr(a0, path, sizeof(path));
+	mcdGetName(path, fname);
 
-	if (!strncmp(Ra0, "bu00", 4)) {
+	if (!strncmp(path, "bu00", 4)) {
 		buopen(1);
 	}
 
-	if (!strncmp(Ra0, "bu10", 4)) {
+	if (!strncmp(path, "bu10", 4)) {
 		buopen(2);
 	}
 
@@ -1293,6 +1405,11 @@ void psxBios_lseek() { // 0x33
 #ifdef PSXBIOS_LOG
 	PSXBIOS_LOG("psxBios_%s: %x, %x, %x\n", biosB0n[0x33], a0, a1, a2);
 #endif
+
+	if ((u32)a0 >= sizeof(FDesc)/sizeof(FDesc[0])) {
+		v0 = -1; pc0 = ra;
+		return;
+	}
 
 	switch (a2) {
 		case 0: // SEEK_SET
@@ -1311,12 +1428,27 @@ void psxBios_lseek() { // 0x33
 	pc0 = ra;
 }
 
+/* Bytes of a file access that fit both in the memory card image and in the
+ * guest buffer (0 if the file position is invalid). */
+static u32 mcdIoLen(int fd, u32 buf, u32 len, int write) {
+	u32 off, avail;
+	if (FDesc[fd].mcfile >= 16 || FDesc[fd].offset >= MCD_SIZE) return 0;
+	off = 8192 * FDesc[fd].mcfile + FDesc[fd].offset;
+	if (off >= MCD_SIZE) return 0;
+	if (len > MCD_SIZE - off) len = MCD_SIZE - off;
+	avail = write ? psxMemAvail(buf) : psxMemAvailW(buf);
+	if (len > avail) len = avail;
+	return len;
+}
+
 #define buread(mcd) { \
 	/*SysPrintf("read %d: %x,%x (%s)\n", FDesc[1 + mcd].mcfile, FDesc[1 + mcd].offset, a2, Mcd##mcd##Data + 128 * FDesc[1 + mcd].mcfile + 0xa);*/ \
+	u32 len = mcdIoLen(1 + mcd, a1, a2, 0); \
 	ptr = Mcd##mcd##Data + 8192 * FDesc[1 + mcd].mcfile + FDesc[1 + mcd].offset; \
-	memcpy(Ra1, ptr, a2); \
+	if (len) memcpy(Ra1, ptr, len); \
+	FDesc[1 + mcd].offset += len; \
 	if (FDesc[1 + mcd].mode & 0x8000) v0 = 0; \
-	else v0 = a2; \
+	else v0 = len; \
 	DeliverEvent(0x11, 0x2); /* 0xf0000011, 0x0004 */ \
 	DeliverEvent(0x81, 0x2); /* 0xf4000001, 0x0004 */ \
 }
@@ -1343,13 +1475,14 @@ void psxBios_read() { // 0x34
 }
 
 #define buwrite(slot) { \
-	u32 offset =  + 8192 * FDesc[1 + slot].mcfile + FDesc[1 + slot].offset; \
+	u32 len = mcdIoLen(1 + slot, a1, a2, 1); \
+	u32 offset = 8192 * FDesc[1 + slot].mcfile + FDesc[1 + slot].offset; \
 	/*SysPrintf("write %d: %x,%x\n", FDesc[1 + slot].mcfile, FDesc[1 + slot].offset, a2);*/ \
 	ptr = Mcd##slot##Data + offset; \
-	memcpy(ptr, Ra1, a2); \
-	mcd##slot##Written = 1; \
+	if (len) { memcpy(ptr, Ra1, len); mcd##slot##Written = 1; } \
+	FDesc[1 + slot].offset += len; \
 	if (FDesc[1 + slot].mode & 0x8000) v0 = 0; \
-	else v0 = a2; \
+	else v0 = len; \
 	DeliverEvent(0x11, 0x2); /* 0xf0000011, 0x0004 */ \
 	DeliverEvent(0x81, 0x2); /* 0xf4000001, 0x0004 */ \
 }
@@ -1429,7 +1562,7 @@ int nfile;
 			if (pfile[i] == '?') { \
 				dir->name[i] = ptr[i]; continue; } \
 			if (pfile[i] == '*') { \
-				strcpy(dir->name+i, ptr+i); break; } \
+				strncpy(dir->name+i, ptr+i, 20-i); dir->name[19] = 0; break; } \
 			match = 0; break; \
 		} \
 		/*SysPrintf("%d : %s = %s + %s (match=%d)\n", nfile, dir->name, pfile, ptr, match);*/ \
@@ -1445,7 +1578,7 @@ int nfile;
  */
  
 void psxBios_firstfile() { // 42
-	struct DIRENTRY *dir = (struct DIRENTRY *)Ra1;
+	struct DIRENTRY *dir = (struct DIRENTRY *)psxPtr(a1, sizeof(struct DIRENTRY));
 	u32 _dir = a1;
 	char *ptr;
 	int i;
@@ -1456,17 +1589,23 @@ void psxBios_firstfile() { // 42
 
 	v0 = 0;
 
-	strcpy(ffile, Ra0);
-	pfile = ffile+5;
+	memset(ffile, 0, sizeof(ffile));
+	psxGetStr(a0, ffile, sizeof(ffile));
+	// the pattern follows "buXX:"; an empty pattern if the path is shorter
+	pfile = (strlen(ffile) >= 5) ? ffile+5 : ffile + strlen(ffile);
 	nfile = 1;
-	if (!strncmp(Ra0, "bu00", 4)) {
+	if (dir == NULL) {
+		ffile[0] = 0; // nextfile() won't find anything either
+		pc0 = ra;
+		return;
+	}
+	// bufile() sets v0 only when a matching file is found
+	if (!strncmp(ffile, "bu00", 4)) {
 		bufile(1);
-		v0 = _dir;
 	}
 
-	if (!strncmp(Ra0, "bu10", 4)) {
+	if (!strncmp(ffile, "bu10", 4)) {
 		bufile(2);
-		v0 = _dir;
 	}
 
 	pc0 = ra;
@@ -1477,16 +1616,17 @@ void psxBios_firstfile() { // 42
  */
 
 void psxBios_nextfile() { // 43
-	struct DIRENTRY *dir = (struct DIRENTRY *)Ra0;
+	struct DIRENTRY *dir = (struct DIRENTRY *)psxPtr(a0, sizeof(struct DIRENTRY));
 	u32 _dir = a0;
 	char *ptr;
 	int i;
 
 #ifdef PSXBIOS_LOG
-	PSXBIOS_LOG("psxBios_%s: %s\n", biosB0n[0x43], dir->name);
+	PSXBIOS_LOG("psxBios_%s: %s\n", biosB0n[0x43], dir ? dir->name : "");
 #endif
 
 	v0 = 0;
+	if (dir == NULL || pfile == NULL) { pc0 = ra; return; }
 
 	if (!strncmp(ffile, "bu00", 4)) {
 		bufile(1);
@@ -1503,7 +1643,7 @@ void psxBios_nextfile() { // 43
 	for (i=1; i<16; i++) { \
 		ptr = Mcd##slot##Data + 128 * i; \
 		if ((*ptr & 0xF0) != 0x50) continue; \
-		if (strcmp(Ra0+5, ptr+0xa)) continue; \
+		if (strncmp(fname, ptr+0xa, 21)) continue; \
 		*ptr = (*ptr & 0xf) | 0xA0; \
 		/*SysPrintf("delete %s\n", ptr+0xa);*/ \
 		mcd##slot##Written = 1; \
@@ -1519,18 +1659,21 @@ void psxBios_nextfile() { // 43
 void psxBios_delete() { // 45
 	char *ptr;
 	int i;
+	char path[64], fname[21];
 
 #ifdef PSXBIOS_LOG
 	PSXBIOS_LOG("psxBios_%s: %s\n", biosB0n[0x45], Ra0);
 #endif
 
 	v0 = 0;
+	psxGetStr(a0, path, sizeof(path));
+	mcdGetName(path, fname);
 
-	if (!strncmp(Ra0, "bu00", 4)) {
+	if (!strncmp(path, "bu00", 4)) {
 		budelete(1);
 	}
 
-	if (!strncmp(Ra0, "bu10", 4)) {
+	if (!strncmp(path, "bu10", 4)) {
 		budelete(2);
 	}
 
@@ -1576,6 +1719,12 @@ void psxBios__card_write() { // 0x4e
 
 	port = a0 >> 4;
 
+	// sector must be inside the card, the source buffer inside guest memory
+	if ((u32)a1 >= MCD_SIZE / 128 || psxPtr(a2, 128) == NULL) {
+		v0 = 0; pc0 = ra;
+		return;
+	}
+
 	if (port == 0) {
 		memcpy(Mcd1Data + a1 * 128, Ra2, 128);
 		mcd1Written = 1;
@@ -1598,6 +1747,12 @@ void psxBios__card_read() { // 0x4f
 #endif
 
 	port = a0 >> 4;
+
+	// sector must be inside the card, the destination buffer inside guest memory
+	if ((u32)a1 >= MCD_SIZE / 128 || PSXM(a2) == NULL || psxMemAvailW(a2) < 128) {
+		v0 = 0; pc0 = ra;
+		return;
+	}
 
 	if (port == 0) {
 		memcpy(Ra2, Mcd1Data + a1 * 128, 128);
@@ -1726,7 +1881,7 @@ void psxBios_SysEnqIntRP() { // 02
 	PSXBIOS_LOG("psxBios_%s: %x\n", biosC0n[0x02] ,a0);
 #endif
 
-	SysIntRP[a0] = a1;
+	if ((u32)a0 < 8) SysIntRP[a0] = a1;
 
 	v0 = 0; pc0 = ra;
 }
@@ -1740,7 +1895,7 @@ void psxBios_SysDeqIntRP() { // 03
 	PSXBIOS_LOG("psxBios_%s: %x\n", biosC0n[0x03], a0);
 #endif
 
-	SysIntRP[a0] = 0;
+	if ((u32)a0 < 8) SysIntRP[a0] = 0;
 
 	v0 = 0; pc0 = ra;
 }
@@ -1752,9 +1907,11 @@ void psxBios_ChangeClearRCnt() { // 0a
 	PSXBIOS_LOG("psxBios_%s: %x, %x\n", biosC0n[0x0a], a0, a1);
 #endif
 
-	ptr = (u32*)PSXM((a0 << 2) + 0x8600);
-	v0 = SWAP32(*ptr);
-	*ptr = SWAP32(a1);
+	ptr = (u32*)PSXM(((a0 & 0x3) << 2) + 0x8600);
+	if (ptr != NULL) {
+		v0 = SWAP32(*ptr);
+		*ptr = SWAP32(a1);
+	} else v0 = 0;
 
 //	psxRegs.CP0.n.Status|= 0x404;
 //	
@@ -2198,20 +2355,27 @@ static __inline void LoadRegs() {
 }
 
 
+/* never writes more than pad_bufNlen bytes into the guest buffer */
 #define psxBios_PADpoll(pad) { \
+	int _len = pad_buf##pad##len; \
+	unsigned char _b; \
 	PAD##pad##_startPoll(pad); \
-	pad_buf##pad[0] = 0; \
-	pad_buf##pad[1] = PAD##pad##_poll(0x42); \
-	if (!(pad_buf##pad[1] & 0x0f)) { \
+	if (_len > 0) pad_buf##pad[0] = 0; \
+	_b = PAD##pad##_poll(0x42); \
+	if (_len > 1) pad_buf##pad[1] = _b; \
+	if (!(_b & 0x0f)) { \
 		bufcount = 32; \
 	} else { \
-		bufcount = (pad_buf##pad[1] & 0x0f) * 2; \
+		bufcount = (_b & 0x0f) * 2; \
 	} \
 	PAD##pad##_poll(0); \
 	i = 2; \
 	while (bufcount--) { \
-		pad_buf##pad[i++] = PAD##pad##_poll(0); \
+		_b = PAD##pad##_poll(0); \
+		if (i < _len) pad_buf##pad[i] = _b; \
+		i++; \
 	} \
+	if (i > _len) i = _len; \
 }
 
 void netError();
@@ -2325,10 +2489,12 @@ void psxBiosException() {
 
 			for (i=0; i<8; i++) {
 				if (SysIntRP[i]) {
-					u32 *queue = (u32*)PSXM(SysIntRP[i]);
+					u32 *queue = (u32*)psxPtr(SysIntRP[i], 3*4);
 
-					s0 = SWAP32(queue[2]);
-					softCall(SWAP32(queue[1]));
+					if (queue != NULL) {
+						s0 = SWAP32(queue[2]);
+						softCall(SWAP32(queue[1]));
+					}
 				}
 			}
 
@@ -2349,6 +2515,9 @@ void psxBiosException() {
 				return;
 			}
 			psxHwWrite16(0x1f801070, 0);
+			// the handlers called above clobbered the registers of the
+			// interrupted code: restore them before returning to EPC
+			LoadRegs();
 			break;
 		case 0x20: // Syscall
 #ifdef PSXCPU_LOG
@@ -2399,7 +2568,8 @@ void psxBiosException() {
 		if (ptr) psxRu32ref(base) = SWAPu32((u32)ptr - (u32)psxM); \
 		else psxRu32ref(base) = 0; \
 	} else { \
-		if (psxRu32(base)) *(u8**)&ptr = (u8*)(psxM + psxRu32(base)); \
+		/* only accept offsets that stay inside the psxM buffer */ \
+		if (psxRu32(base) && psxRu32(base) < 0x220000) *(u8**)&ptr = (u8*)(psxM + psxRu32(base)); \
 		else ptr = NULL; \
 	} \
 	base+=4;
@@ -2438,14 +2608,12 @@ void psxBiosFreeze(int Mode) {
 	u32 base = 0x40000;
 	char signature[4] = {'H','L','E', ' '};
 	
-	if ((Mode == 1) && Config.HLE)
+	if ((Mode == 1) && !Config.HLE)
 		return;
 	
-	biosSwap();
-	
-	bfreezes(&signature);
 	if (Mode == 0) {
-		if (memcmp(signature, "HLE ", 4) == 0) {
+		// check the signature before touching any HLE state
+		if (memcmp(&psxR[base], "HLE ", 4) == 0) {
 			Config.HLE = 1;
 			psxBiosSetupTables();
 		} else {
@@ -2453,6 +2621,10 @@ void psxBiosFreeze(int Mode) {
 			return;
 		}
 	}
+
+	biosSwap();
+	
+	bfreezes(&signature);
 	
 	bfreezepsxMptr(jmp_int);
 	bfreezepsxMptr(pad_buf);
@@ -2462,14 +2634,25 @@ void psxBiosFreeze(int Mode) {
 	
 	bfreezel(&pad_buf1len);
 	bfreezel(&pad_buf2len);
-	bfreezes(regs);
-	bfreezes(SysIntRP);
+	bfreeze(regs, sizeof(regs));
+	bfreeze(SysIntRP, sizeof(SysIntRP));
 	bfreezel(&CardState);
-	bfreezes(Thread);
+	bfreeze(Thread, sizeof(Thread));
 	bfreezel(&CurThread);
-	bfreezeslast(FDesc);
+	bfreezelast(FDesc, sizeof(FDesc));
 	
 	biosSwap();
+
+	if (Mode == 0) {
+		// sanitize what was loaded
+		if (CurThread < 0 || CurThread >= 8) CurThread = 0;
+		if (pad_buf1len < 0 || pad_buf1len > 34) pad_buf1len = 34;
+		if (pad_buf2len < 0 || pad_buf2len > 34) pad_buf2len = 34;
+		if (pad_buf1 && psxMemAvailPtrOk((u8*)pad_buf1, pad_buf1len) == 0) pad_buf1 = NULL;
+		if (pad_buf2 && psxMemAvailPtrOk((u8*)pad_buf2, pad_buf2len) == 0) pad_buf2 = NULL;
+		if (jmp_int && psxMemAvailPtrOk((u8*)jmp_int, 12*4) == 0) jmp_int = NULL;
+		if (heap_addr && psxMemAvailPtrOk((u8*)heap_addr, 16) == 0) heap_addr = NULL;
+	}
 }
 
 

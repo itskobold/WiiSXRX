@@ -45,6 +45,9 @@ private:
 	int activeSubmenu;
 	u16 previousButtonsGC[4];
 	u32 previousButtonsWii[4];
+	// each input library keeps its own previous state
+	u32 previousButtonsWiiUPro[4];
+	u16 previousButtonsWiiUGamepad[4];
 
 };
 

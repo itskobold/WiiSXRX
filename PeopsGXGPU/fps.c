@@ -188,15 +188,16 @@ void FrameCapSSSPSX(void)                              // frame limit func SSSPS
    return;
   }
 //---------------------------------------------------------
- offset+=1000/fFrameRateHz;
+ // timeGetTime() counts in 10 us ticks (TIMEBASE per second)
+ offset+=TIMEBASE/fFrameRateHz;
  reqticks+=(DWORD)offset;
  offset-=(DWORD)offset;
 
  curticks = timeGetTime();
- if ((signed int)(reqticks - curticks) > 60)
-     usleep((reqticks - curticks) * 500L);             // pete: a simple Sleep doesn't burn 100% cpu cycles, but it isn't as exact as a brute force loop
+ if ((signed int)(reqticks - curticks) > 6000)        // more than 60 ms ahead
+     usleep((reqticks - curticks) * 5L);               // sleep half of it (ticks are 10 us)
 
- if ((signed int)(curticks - reqticks) > 60)
+ if ((signed int)(curticks - reqticks) > 6000)
      reqticks += (curticks - reqticks) / 2;
 }
 
@@ -348,7 +349,7 @@ void calcfps(void)
 
    if(++fpsskip_cnt==2)
     {
-     fps_skip = (float)2000/(float)fpsskip_tck;
+     fps_skip = (float)(TIMEBASE*2)/(float)fpsskip_tck;  // 2 frames over 10 us ticks
      fps_skip +=6.0f;
      fpsskip_cnt = 0;
      fpsskip_tck = 1;
@@ -450,9 +451,9 @@ void SetAutoFrameCap(void)
            fFrameRateHz=33868800.0f/565031.25f;        // 59.94146
       else fFrameRateHz=33868800.0f/566107.50f;        // 59.82750
     }
-//   dwFrameRateTicks=(TIMEBASE / (unsigned long)fFrameRateHz);
-   dwFrameRateTicks=(unsigned long) (TIMEBASE / fFrameRateHz);
   }
+ // both branches change the rate: keep the tick count in step
+ dwFrameRateTicks=(unsigned long) (TIMEBASE / fFrameRateHz);
 }
 
 ////////////////////////////////////////////////////////////////////////

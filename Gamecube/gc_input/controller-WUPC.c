@@ -17,13 +17,16 @@ static unsigned int convertToPSRange(const int raw)
 	else if (converted > 1.0f)
 		converted = 1.0f;
 
-	float result = 0.0f;
+	// [-1, 0) -> [0, 128), [0, 1] -> [128, 255]; centre is 128
+	int result;
 	if (converted < 0.0f)
-		result = (converted * 128.0f) - 128.0f;
+		result = (int)(converted * 128.0f + 128.0f);
 	else
-		result = (converted * 127.0f) + 127.0f;
+		result = (int)(converted * 127.0f + 128.0f);
 
-	return result;
+	if (result < 0) result = 0;
+	else if (result > 255) result = 255;
+	return (unsigned int)result;
 }
 
 enum {
@@ -118,8 +121,8 @@ static unsigned int getButtons(int Control){
 		if(data->yAxisL >  256) btns |= L_STICK_U;
 		if(data->yAxisL < -256) btns |= L_STICK_D;
 
-		if(data->xAxisL < -256) btns |= R_STICK_L;
-		if(data->xAxisL >  256) btns |= R_STICK_R;
+		if(data->xAxisR < -256) btns |= R_STICK_L;
+		if(data->xAxisR >  256) btns |= R_STICK_R;
 		if(data->yAxisR >  256) btns |= R_STICK_U;
 		if(data->yAxisR < -256) btns |= R_STICK_D;
 
@@ -135,7 +138,7 @@ static unsigned int getButtons(int Control){
 
 static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 {
-	if (wpadNeedScan){ WUPC_UpdateButtonStats(); wpadNeedScan = 0; }
+	if (wupcNeedScan){ WUPC_UpdateButtonStats(); wupcNeedScan = 0; }
 	BUTTONS* c = Keys;
 	memset(c, 0, sizeof(BUTTONS));
 	//Reset buttons & sticks
@@ -174,11 +177,24 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 	// we need to invert the Y axes of both sticks, since it tends to
 	// cause funny side-effects if we don't, like making Snake run down
 	// instead of up in Metal Gear Solid, for example.
-	c->leftStickX = convertToPSRange(WUPC_lStickX(Control));
-	c->leftStickY = convertToPSRange(-WUPC_lStickY(Control));
+	// The configuration picks which stick feeds each PS1 stick and
+	// whether its Y axis is inverted.
+	{
+		int sx, sy;
+		if (config->analogL && config->analogL->mask == R_STICK_AS_ANALOG)
+			{ sx = WUPC_rStickX(Control); sy = WUPC_rStickY(Control); }
+		else
+			{ sx = WUPC_lStickX(Control); sy = WUPC_lStickY(Control); }
+		c->leftStickX = convertToPSRange(sx);
+		c->leftStickY = convertToPSRange(config->invertedYL ? sy : -sy);
 
-	c->rightStickX = convertToPSRange(WUPC_rStickX(Control));
-	c->rightStickY = convertToPSRange(-WUPC_rStickY(Control));
+		if (config->analogR && config->analogR->mask == L_STICK_AS_ANALOG)
+			{ sx = WUPC_lStickX(Control); sy = WUPC_lStickY(Control); }
+		else
+			{ sx = WUPC_rStickX(Control); sy = WUPC_rStickY(Control); }
+		c->rightStickX = convertToPSRange(sx);
+		c->rightStickY = convertToPSRange(config->invertedYR ? sy : -sy);
+	}
 
 	// Return 1 if whether the exit button(s) are pressed
 	return isHeld(config->exit) ? 0 : 1;

@@ -72,6 +72,7 @@ private:
 	int which_fb;
 	bool first_frame;
 	void *xfb[2];
+	void *gpfifo;		// GX command FIFO, owned by this object
 	float depth, transparency;
 	float viewportWidth, viewportHeight;
 	FloatStack depthStack, transparencyStack;

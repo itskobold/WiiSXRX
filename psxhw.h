@@ -53,12 +53,21 @@
 #define HW_DMA_PCR   (psxHu32ref(0x10f0))
 #define HW_DMA_ICR   (psxHu32ref(0x10f4))
 
-#define	DMA_INTERRUPT(n) \
-	if (SWAPu32(HW_DMA_ICR) & (1 << (16 + n))) { \
-		HW_DMA_ICR|= SWAP32(1 << (24 + n)); \
-		psxHu32ref(0x1070) |= SWAP32(8);                \
-		psxRegs.interrupt|= 0x80000000;                 \
-	}
+/* Raise the completion flag for DMA channel n; the DMA IRQ (I_STAT bit 3)
+ * fires on the 0->1 edge of the DICR master flag (bit 31), which needs
+ * the master enable (bit 23) or the force bit (15). */
+#define	DMA_INTERRUPT(n) do { \
+	u32 __icr = SWAPu32(HW_DMA_ICR); \
+	if (__icr & (1 << (16 + (n)))) { \
+		__icr |= (1 << (24 + (n))); \
+		if ((__icr & 0x00808000) && !(__icr & 0x80000000)) { \
+			__icr |= 0x80000000; \
+			psxHu32ref(0x1070) |= SWAPu32(8); \
+			psxRegs.interrupt |= 0x80000000; \
+		} \
+		HW_DMA_ICR = SWAPu32(__icr); \
+	} \
+} while (0)
 
 
 void psxHwReset();

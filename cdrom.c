@@ -137,6 +137,21 @@ static struct SubQ *subq;
 	cdr.ResultReady = 1; \
 }
 
+/* End of the sector data the guest can read for the current transfer */
+static unsigned char *cdrTransferEnd() {
+	switch (cdr.Mode & 0x30) {
+		case 0x00:
+		case 0x10: return cdr.Transfer + 12 + 2048; // data only
+		default:   return cdr.Transfer + 2340;      // whole sector
+	}
+}
+
+/* Is the guest-visible transfer pointer valid? */
+static int cdrTransferValid() {
+	return cdr.Readed == 1 && cdr.pTransfer != NULL &&
+		cdr.pTransfer >= cdr.Transfer && cdr.pTransfer <= cdr.Transfer + sizeof(cdr.Transfer);
+}
+
 void ReadTrack() {
 	cdr.Prev[0] = itob(cdr.SetSector[0]);
 	cdr.Prev[1] = itob(cdr.SetSector[1]);
@@ -182,6 +197,8 @@ void cdrInterrupt() {
 			SetResultSize(1);
 			cdr.Result[0] = cdr.StatP;
 			cdr.Stat = Acknowledge;
+			// "shell open" stays set until a GetStat after the lid closed
+			if (cdOpenCase == 0) cdr.StatP &= ~0x10;
 			break;
 
 		case CdlSetloc:
@@ -312,7 +329,7 @@ void cdrInterrupt() {
 			SetResultSize(8);
 			for (i = 0; i < 8; i++)
 				cdr.Result[i] = cdr.Transfer[i];
-				cdr.Stat = Acknowledge;
+			cdr.Stat = Acknowledge;
 			break;
 
 		case CdlGetlocP:
@@ -367,6 +384,7 @@ void cdrInterrupt() {
 			cdr.Track = btoi(cdr.Param[0]);
 			SetResultSize(4);
 			cdr.StatP |= 0x2;
+			cdr.Result[0] = cdr.StatP;
 			if (CDR_getTD(cdr.Track, cdr.ResultTD) == -1) {
 				cdr.Stat = DiskError;
 				cdr.Result[0] |= 0x01;
@@ -395,6 +413,12 @@ void cdrInterrupt() {
 			cdr.Result[0] = cdr.StatP;
 			cdr.Seeked = TRUE;
 			cdr.Stat = Complete;
+			// move the drive so GetlocL/GetlocP report the new position
+			ReadTrack();
+			if (cdr.Readed != 1) {
+				u8 *sbuf = CDR_getBuffer();
+				if (sbuf != NULL) memcpy(cdr.Transfer, sbuf, 8); // sector header
+			}
 			break;
 
 		case CdlSeekP:
@@ -413,6 +437,8 @@ void cdrInterrupt() {
 			cdr.Result[0] = cdr.StatP;
 			cdr.Stat = Complete;
 			cdr.Seeked = TRUE;
+			// move the drive so GetlocP reports the new position
+			ReadTrack();
 			break;
 
 		case CdlTest:
@@ -424,11 +450,17 @@ void cdrInterrupt() {
 					break;
 				case 0x22:
 					SetResultSize(8);
-					memcpy(cdr.Result, Test22, 4);
+					memcpy(cdr.Result, Test22, 8);
 					break;
 				case 0x23: case 0x24:
 					SetResultSize(8);
-					memcpy(cdr.Result, Test23, 4);
+					memcpy(cdr.Result, Test23, 8);
+					break;
+				default: // unknown sub function: error status
+					SetResultSize(2);
+					cdr.Result[0] = cdr.StatP | 0x01;
+					cdr.Result[1] = 0x10;
+					cdr.Stat = DiskError;
 					break;
         	}
 			break;
@@ -615,6 +647,9 @@ void cdrReadInterrupt() {
 		cdr.Result[0] |= 0x01;
 		ReadTrack();
 		CDREAD_INT((cdr.Mode & 0x80) ? (cdReadTime / 2) : cdReadTime);
+		// the guest has to be told about the error, or it waits forever
+		psxHu32ref(0x1070) |= SWAP32((u32)0x4);
+		psxRegs.interrupt|= 0x80000000;
 		return;
 	}
 
@@ -625,10 +660,11 @@ void cdrReadInterrupt() {
 	fprintf(emuLog, "cdrReadInterrupt() Log: cdr.Transfer %x:%x:%x\n", cdr.Transfer[0], cdr.Transfer[1], cdr.Transfer[2]);
 #endif
 
-	if ((cdr.Muted == 1) && (cdr.Mode & 0x40) && (!Config.Xa) && (cdr.FirstSector != -1)) { // CD-XA
+	if ((cdr.Muted == 0) && (cdr.Mode & 0x40) && (!Config.Xa) && (cdr.FirstSector != -1)) { // CD-XA
+		// file/channel only have to match when the XA filter is enabled
 		if ((cdr.Transfer[4 + 2] & 0x4) &&
-			((cdr.Mode & 0x8) ? (cdr.Transfer[4 + 1] == cdr.Channel) : 1) &&
-			(cdr.Transfer[4 + 0] == cdr.File)) {
+			(!(cdr.Mode & 0x8) ||
+			 (cdr.Transfer[4 + 1] == cdr.Channel && cdr.Transfer[4 + 0] == cdr.File))) {
 			int ret = xa_decode_sector(&cdr.Xa, cdr.Transfer+4, cdr.FirstSector);
 
 			if (!ret) {
@@ -684,10 +720,11 @@ unsigned char cdrRead0(void) {
 	else
 		cdr.Ctrl &= ~0x20;
 
+	// data FIFO not empty
 	if (cdr.OCUP)
 		cdr.Ctrl |= 0x40;
-//  else
-//		cdr.Ctrl &= ~0x40;
+	else
+		cdr.Ctrl &= ~0x40;
 
 	// What means the 0x10 and the 0x08 bits? I only saw it used by the bios
 	cdr.Ctrl |= 0x18;
@@ -707,7 +744,7 @@ void cdrWrite0(unsigned char rt) {
 #ifdef CDR_LOG
 	CDR_LOG("cdrWrite0() Log: CD0 write: %x\n", rt);
 #endif
-	cdr.Ctrl = rt | (cdr.Ctrl & ~0x3);
+	cdr.Ctrl = (rt & 0x3) | (cdr.Ctrl & ~0x3); // only the index is writable
 
 	if (rt == 0) {
 		cdr.ParamP = 0;
@@ -717,11 +754,14 @@ void cdrWrite0(unsigned char rt) {
 }
 
 unsigned char cdrRead1(void) {
-	if (cdr.ResultReady) { // && cdr.Ctrl & 0x1) {
+	if (cdr.ResultReady && cdr.ResultP < cdr.ResultC && cdr.ResultP < sizeof(cdr.Result)) { // && cdr.Ctrl & 0x1) {
 		psxHu8(0x1801) = cdr.Result[cdr.ResultP++];
-	if (cdr.ResultP == cdr.ResultC)
+		if (cdr.ResultP >= cdr.ResultC)
+			cdr.ResultReady = 0;
+	} else {
 		cdr.ResultReady = 0;
-	} else psxHu8(0x1801) = 0;
+		psxHu8(0x1801) = 0;
+	}
 #ifdef CDR_LOG
 	CDR_LOG("cdrRead1() Log: CD1 Read: %x\n", psxHu8(0x1801));
 #endif
@@ -735,6 +775,10 @@ void cdrWrite1(unsigned char rt) {
 	CDR_LOG("cdrWrite1() Log: CD1 write: %x (%s)\n", rt, CmdName[rt]);
 #endif
 	//psxHu8(0x1801) = rt;
+	// only index 0 is the command register; 1-3 are sound map / CD audio
+	// volume registers
+	if ((cdr.Ctrl & 0x3) != 0) return;
+
 	cdr.Cmd = rt;
 	cdr.OCUP = 0;
 
@@ -746,8 +790,6 @@ void cdrWrite1(unsigned char rt) {
 		SysPrintf("}\n");
 	} else SysPrintf("\n");
 #endif
-
-	if (cdr.Ctrl & 0x1) return;
 
     switch (cdr.Cmd) {
     	case CdlSync:
@@ -853,14 +895,14 @@ void cdrWrite1(unsigned char rt) {
         	break;
 
     	case CdlMute:
-        	cdr.Muted = 0;
+        	cdr.Muted = 1;
 			cdr.Ctrl |= 0x80;
     		cdr.Stat = NoIntr;
     		AddIrqQueue(cdr.Cmd, 0x800);
         	break;
 
     	case CdlDemute:
-        	cdr.Muted = 1;
+        	cdr.Muted = 0;
 			cdr.Ctrl |= 0x80;
     		cdr.Stat = NoIntr;
     		AddIrqQueue(cdr.Cmd, 0x800);
@@ -969,10 +1011,11 @@ void cdrWrite1(unsigned char rt) {
 unsigned char cdrRead2(void) {
 	unsigned char ret;
 
-	if (cdr.Readed == 0) {
+	if (!cdrTransferValid() || cdr.pTransfer >= cdr.Transfer + sizeof(cdr.Transfer)) {
 		ret = 0;
 	} else {
 		ret = *cdr.pTransfer++;
+		if (cdr.pTransfer >= cdrTransferEnd()) cdr.OCUP = 0; // FIFO drained
 	}
 
 #ifdef CDR_LOG
@@ -985,22 +1028,30 @@ void cdrWrite2(unsigned char rt) {
 #ifdef CDR_LOG
 	CDR_LOG("cdrWrite2() Log: CD2 write: %x\n", rt);
 #endif
-    if (cdr.Ctrl & 0x1) {
-		switch (rt) {
-			case 0x07:
-	    		cdr.ParamP = 0;
-				cdr.ParamC = 0;
-				cdr.ResultReady = 1; //0;
-				cdr.Ctrl &= ~3; //cdr.Ctrl = 0;
-				break;
+	switch (cdr.Ctrl & 0x3) {
+		case 0: // parameter FIFO
+			if (cdr.ParamP < 8) {
+				cdr.Param[cdr.ParamP++] = rt;
+				cdr.ParamC++;
+			}
+			break;
+		case 1: // interrupt enable
+			switch (rt) {
+				case 0x07:
+					cdr.ParamP = 0;
+					cdr.ParamC = 0;
+					// only re-expose results that haven't been read yet
+					cdr.ResultReady = (cdr.ResultP < cdr.ResultC); //0;
+					cdr.Ctrl &= ~3; //cdr.Ctrl = 0;
+					break;
 
-			default:
-				cdr.Reg2 = rt;
-				break;
-		}
-    } else if (!(cdr.Ctrl & 0x1) && cdr.ParamP < 8) {
-		cdr.Param[cdr.ParamP++] = rt;
-		cdr.ParamC++;
+				default:
+					cdr.Reg2 = rt;
+					break;
+			}
+			break;
+		default: // 2/3: CD audio volume, not emulated
+			break;
 	}
 }
 
@@ -1019,7 +1070,12 @@ void cdrWrite3(unsigned char rt) {
 #ifdef CDR_LOG
 	CDR_LOG("cdrWrite3() Log: CD3 write: %x\n", rt);
 #endif
-    if (rt == 0x07 && cdr.Ctrl & 0x1) {
+	if ((cdr.Ctrl & 0x3) == 1) { // interrupt flag register
+		if (rt & 0x40) { // reset parameter FIFO
+			cdr.ParamP = 0;
+			cdr.ParamC = 0;
+		}
+		if (!(rt & 0x07)) return;
 		cdr.Stat = 0;
 
 		if (cdr.Irq == 0xff) { cdr.Irq = 0; return; }
@@ -1029,7 +1085,8 @@ void cdrWrite3(unsigned char rt) {
 
 		return;
 	}
-	if (rt == 0x80 && !(cdr.Ctrl & 0x1) && cdr.Readed == 0) {
+	if ((cdr.Ctrl & 0x3) != 0) return; // 2/3: CD audio volume, not emulated
+	if (rt == 0x80 && cdr.Readed == 0) {
 		cdr.Readed = 1;
 		cdr.pTransfer = cdr.Transfer;
 
@@ -1052,7 +1109,7 @@ void psxDma3(u32 madr, u32 bcr, u32 chcr) {
 	switch (chcr) {
 		case 0x11000000:
 		case 0x11400100:
-			if (cdr.Readed == 0) {
+			if (!cdrTransferValid()) {
 #ifdef CDR_LOG
 				CDR_LOG("psxDma3() Log: *** DMA 3 *** NOT READY\n");
 #endif
@@ -1068,9 +1125,19 @@ void psxDma3(u32 madr, u32 bcr, u32 chcr) {
 #endif
 				break;
 			}
-			memcpy(ptr, cdr.pTransfer, cdsize);
-			psxCpu->Clear(madr, cdsize/4);
-			cdr.pTransfer+= cdsize;
+			{
+				// never write outside guest RAM, never read outside cdr.Transfer
+				u32 room = psxMemAvailW(madr);
+				u32 left = (u32)(cdr.Transfer + sizeof(cdr.Transfer) - cdr.pTransfer);
+				u32 copy;
+				if (cdsize > room) cdsize = room;
+				copy = (cdsize < left) ? cdsize : left;
+				memcpy(ptr, cdr.pTransfer, copy);
+				if (cdsize > copy) memset(ptr + copy, 0, cdsize - copy);
+				psxCpu->Clear(madr & ~3, (cdsize + 3) / 4);
+				cdr.pTransfer+= copy;
+				if (cdr.pTransfer >= cdrTransferEnd()) cdr.OCUP = 0; // FIFO drained
+			}
 
 			break;
 		default:
@@ -1086,25 +1153,43 @@ void psxDma3(u32 madr, u32 bcr, u32 chcr) {
 
 void cdrReset() {
 	memset(&cdr, 0, sizeof(cdr));
+	cdr.pTransfer = cdr.Transfer;
+	cdr.Muted = 0; // the drive starts unmuted
 	cdr.CurTrack = 1;
 	cdr.File = 1;
 	cdr.Channel = 1;
 }
 
 int cdrFreeze(gzFile f, int Mode) {
-	uintptr_t tmp;
+	uintptr_t tmp = 0;
 
 	gzfreeze(&cdr, sizeof(cdr));
 
-	if (Mode == 1) tmp = cdr.pTransfer - cdr.Transfer;
-	gzfreezel(&tmp);
-	if (Mode == 0) cdr.pTransfer = cdr.Transfer + tmp;
+	// pTransfer is stored as an offset into cdr.Transfer
+	if (Mode == 1) {
+		if (cdr.pTransfer >= cdr.Transfer && cdr.pTransfer <= cdr.Transfer + sizeof(cdr.Transfer))
+			tmp = cdr.pTransfer - cdr.Transfer;
+	}
+	gzfreeze(&tmp, sizeof(tmp));
+	if (Mode == 0) {
+		if (tmp > sizeof(cdr.Transfer)) tmp = 0;
+		cdr.pTransfer = cdr.Transfer + tmp;
+		if (cdr.ResultC > sizeof(cdr.Result)) cdr.ResultC = sizeof(cdr.Result);
+		if (cdr.ParamP > sizeof(cdr.Param)) cdr.ParamP = sizeof(cdr.Param);
+	}
 
 	return 0;
 }
 
 void LidInterrupt() {
 	cdr.LidCheck = 0x20; // start checker
+
+	// the disc was changed: stop the drive and report the shell as opened,
+	// so the game re-reads the ID/TOC of the new disc
+	StopCdda();
+	StopReading();
+	cdr.StatP &= ~0xe0;  // not reading, seeking or playing
+	cdr.StatP |= 0x10;   // shell is/was open
 
 	// generate interrupt if none active - open or close
 	if (cdr.Irq == 0 || cdr.Irq == 0xff) {

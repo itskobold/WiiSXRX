@@ -176,8 +176,16 @@ struct {
 
 int iq_y[DCTSIZE2],iq_uv[DCTSIZE2];
 
+/* end of the buffer mdec.rl points into: the decoder never reads past it */
+static unsigned short *mdec_rl_end = NULL;
+
+static void mdecSetRl(unsigned short *rl, u32 availBytes) {
+	mdec.rl = rl;
+	mdec_rl_end = (unsigned short *)((u8 *)rl + (availBytes & ~1));
+}
+
 void mdecInit(void) {
-	mdec.rl = (u16*)&psxM[0x100000];
+	mdecSetRl((u16*)&psxM[0x100000], 0x100000);
 	mdec.command = 0;
 	mdec.status = 0;
 	round_init();
@@ -241,11 +249,14 @@ void psxDma0(u32 adr, u32 bcr, u32 chcr) {
 	} else
 	if (cmd==0x40000001) {
 		u8 *p = (u8*)PSXM(adr);
-		iqtab_init(iq_y,p);
-		iqtab_init(iq_uv,p+64);
+		if (p != NULL && psxMemAvail(adr) >= 128) {
+			iqtab_init(iq_y,p);
+			iqtab_init(iq_uv,p+64);
+		}
 	} else
 	if ((cmd&0xf5ff0000)==0x30000000) {
-		mdec.rl = (u16*)PSXM(adr);
+		u16 *p = (u16*)PSXM(adr);
+		if (p != NULL) mdecSetRl(p, psxMemAvail(adr));
 	}
 	else {
 	}
@@ -268,10 +279,17 @@ void psxDma1(u32 adr, u32 bcr, u32 chcr) {
 	size = (bcr>>16)*(bcr&0xffff);
 
     image = (u16*)PSXM(adr);
+	if (image == NULL) {
+		mdec.status|= MDEC_BUSY;
+		MDECOUTDMA_INT((size / 4) / BIAS);
+		return;
+	}
 	if (mdec.command&0x08000000) {
 //		MDECOUTDMA_INT(((size * (1000000 / 9000)) / 4) /** 4*/ / BIAS);
 		MDECOUTDMA_INT((size / 4) / BIAS);
 		size = size / ((16*16)/2);
+		// keep the decoded macroblocks inside guest memory
+		if ((u32)size > psxMemAvailW(adr) / (16*16*2)) size = psxMemAvailW(adr) / (16*16*2);
 		for (;size>0;size--,image+=(16*16)) {
 			mdec.rl = rl2blk(blk,mdec.rl);
 			yuv2rgb15(blk,image);
@@ -280,6 +298,8 @@ void psxDma1(u32 adr, u32 bcr, u32 chcr) {
 //		MDECOUTDMA_INT(((size * (1000000 / 9000)) / 4) /** 4*/ / BIAS);
 		MDECOUTDMA_INT((size / 4) / BIAS);
 		size = size / ((24*16)/2);
+		// keep the decoded macroblocks inside guest memory
+		if ((u32)size > psxMemAvailW(adr) / (16*16*3)) size = psxMemAvailW(adr) / (16*16*3);
 		for (;size>0;size--,image+=(24*16)) {
 			mdec.rl = rl2blk(blk,mdec.rl);
 			yuv2rgb24(blk,(u8 *)image);
@@ -351,16 +371,24 @@ unsigned short* rl2blk(int *blk,unsigned short *mdec_rl) {
 	int i,k;
 	int *iqtab;
 
+	unsigned short *end = mdec_rl_end;
+
 	memset (blk, 0, 6*DCTSIZE2*4);
+	if (mdec_rl == NULL || end == NULL || mdec_rl >= end) return mdec_rl;
 	iqtab = iq_uv;
 	for(i=0;i<6;i++) {	// decode blocks (Cr,Cb,Y1,Y2,Y3,Y4)
 		if (i>1) iqtab = iq_y;
+
+		// skip padding (end of data codes) between blocks
+		while (mdec_rl < end && SWAP16(*mdec_rl) == NOP) mdec_rl++;
+		if (mdec_rl >= end) break; // out of data: leave the rest black
 
 		// zigzag transformation
 		int rl = SWAP16(*mdec_rl); mdec_rl++;
 		int q_scale = RUNOF(rl);
 		blk[0] = iqtab[0]*VALOF(rl);
 		for(k = 0;;) {
+			if (mdec_rl >= end) break;
 			rl = SWAP16(*mdec_rl); mdec_rl++;
 			if (rl==NOP) break;
 			k += RUNOF(rl)+1;	// skip level zero-coefficients
@@ -391,8 +419,14 @@ unsigned short* rl2blk(int *blk,unsigned short *mdec_rl) {
 #define	MULB(a)		((int)((float)1.77200 * (a)))
 #endif
 
-#define	MAKERGB15(r,g,b)	( SWAP16((((r)>>3)<<10)|(((g)>>3)<<5)|((b)>>3)) )
-#define	ROUND(c)	roundtbl[((c)+128+256)]//&0x3ff]
+/* PSX 15-bit color: red in bits 0-4, green 5-9, blue 10-14 */
+#define	MAKERGB15(r,g,b)	( SWAP16((((b)>>3)<<10)|(((g)>>3)<<5)|((r)>>3)) )
+/* clamp to 0..255 (IDCT output can overshoot the range of roundtbl) */
+static __inline int mdecRound(int c) {
+	c += 128;
+	return (c < 0) ? 0 : ((c > 255) ? 255 : c);
+}
+#define	ROUND(c)	mdecRound(c)
 /*#define ROUND(c)	round(c+128)
 int round(int r) {
 	if (r<0) return 0;
@@ -407,9 +441,9 @@ int round(int r) {
 	image[n] = MAKERGB15(ROUND(Y),ROUND(Y),ROUND(Y));
 
 #define RGB24(n, Y) \
-	image[n+2] = ROUND(Y + R); \
+	image[n+0] = ROUND(Y + R); \
 	image[n+1] = ROUND(Y + G); \
-	image[n+0] = ROUND(Y + B);
+	image[n+2] = ROUND(Y + B);
 
 #define RGB24BW(n, Y) \
 	image[n+2] = ROUND(Y); \
@@ -430,8 +464,8 @@ void round_init(void) {
 void yuv2rgb15(int *blk,unsigned short *image) {
 	int x,y;
 	int *Yblk = blk+DCTSIZE2*2;
-	int *Cbblk = blk;
-	int *Crblk = blk+DCTSIZE2;
+	int *Crblk = blk;          // block 0 is Cr
+	int *Cbblk = blk+DCTSIZE2; // block 1 is Cb
 
 	if (!Config.Mdec)
 	for (y=0;y<16;y+=2,Crblk+=4,Cbblk+=4,Yblk+=8,image+=24) {
@@ -479,8 +513,8 @@ void yuv2rgb15(int *blk,unsigned short *image) {
 void yuv2rgb24(int *blk,unsigned char *image) {
 	int x,y;
 	int *Yblk = blk+DCTSIZE2*2;
-	int *Cbblk = blk;
-	int *Crblk = blk+DCTSIZE2;
+	int *Crblk = blk;          // block 0 is Cr
+	int *Cbblk = blk+DCTSIZE2; // block 1 is Cb
 
 	if (!Config.Mdec)
 	for (y=0;y<16;y+=2,Crblk+=4,Cbblk+=4,Yblk+=8,image+=24*3) {
@@ -527,8 +561,33 @@ void yuv2rgb24(int *blk,unsigned char *image) {
 
 int mdecFreeze(gzFile f, int Mode) {
 	char Unused[4096];
+	// mdec.rl is stored as an offset into psxM, never as a host pointer
+	struct {
+		u32 command;
+		u32 status;
+		u32 rl;
+		int rlsize;
+	} st;
 
-	gzfreeze(&mdec, sizeof(mdec));
+	if (Mode == 1) {
+		st.command = mdec.command;
+		st.status = mdec.status;
+		st.rl = (u32)((u8 *)mdec.rl - (u8 *)psxM);
+		if (st.rl >= 0x200000) st.rl = 0x100000;
+		st.rlsize = mdec.rlsize;
+	}
+	gzfreeze(&st, sizeof(st));
+	if (Mode == 0) {
+		u32 off = st.rl;
+		// older savestates stored the host pointer itself
+		if (off >= (u32)psxM && off < (u32)psxM + 0x200000) off -= (u32)psxM;
+		if (off >= 0x200000) off = 0x100000;
+		off &= ~1;
+		mdec.command = st.command;
+		mdec.status = st.status;
+		mdec.rlsize = st.rlsize;
+		mdecSetRl((u16*)((u8 *)psxM + off), 0x200000 - off);
+	}
 	gzfreezel(iq_y);
 	gzfreezel(iq_uv);
 	gzfreezel(Unused);

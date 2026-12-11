@@ -126,19 +126,24 @@ void DoBufferSwap(void)                                // SWAP BUFFERS
 	{
 		if(szDebugText[0] && ((time(NULL) - tStart) < 2))
 		{
-			strcpy(szDispBuf,szDebugText);
+			snprintf(szDispBuf,sizeof(szDispBuf),"%s",szDebugText);
 		}
 		else
 		{
 			szDebugText[0]=0;
-			strcat(szDispBuf,szMenuBuf);
+			strncat(szDispBuf,szMenuBuf,sizeof(szDispBuf)-strlen(szDispBuf)-1);
 		}
 	}
 
 //	This isn't implemented, yet.  I'm not sure what it's for.
 //	if(XPimage) DisplayPic();
 
-	GX_Flip(iDX, iDY,(unsigned char *) Xpixels, iResX_Max*2);
+	// the blit placed the picture Range.x0 pixels in: show all of it
+	{
+		int iFlipW = iDX + PreviousPSXDisplay.Range.x0;
+		if (iFlipW > iResX_Max) iFlipW = iResX_Max;
+		GX_Flip(iFlipW, iDY,(unsigned char *) Xpixels, iResX_Max*2);
+	}
 //	GX_Flip(1024, iGPUHeight,(unsigned char *) psxVuw, 1024*2);
 }
 
@@ -345,12 +350,16 @@ void GX_Flip(short width, short height, u8 * buffer, int pitch)
 	long long int *src2 = (long long int *) (buffer + pitch);
 	long long int *src3 = (long long int *) (buffer + (pitch * 2));
 	long long int *src4 = (long long int *) (buffer + (pitch * 3));
-	int rowpitch = (pitch >> 3) * 4  - (width >> 2);
+	// RGB565 textures are stored in 4x4 pixel tiles: a partial tile at the
+	// right or bottom edge still takes a whole tile
+	int tilesX = (width + 3) >> 2;
+	int tilesY = (height + 3) >> 2;
+	int rowpitch = (pitch >> 3) * 4  - tilesX;
 	int rowadjust = ( pitch % 8 ) * 4;
 	char *ra = NULL;
 
 
-	if((width == 0) || (height == 0))
+	if((width <= 0) || (height <= 0) || (width > RESX_MAX) || (height > RESY_MAX))
 		return;
 
 	if ((oldwidth != width) || (oldheight != height))
@@ -358,7 +367,7 @@ void GX_Flip(short width, short height, u8 * buffer, int pitch)
 		oldwidth = width;
 		oldheight = height;
 		memset(GXtexture,0,iResX_Max*iResY_Max*2);
-		GX_InitTexObj(&GXtexobj, GXtexture, width, height, GX_TF_RGB565, GX_CLAMP, GX_CLAMP, GX_TRUE);
+		GX_InitTexObj(&GXtexobj, GXtexture, width, height, GX_TF_RGB565, GX_CLAMP, GX_CLAMP, GX_FALSE);
 		GX_InitTexObjFilterMode(&GXtexobj, GX_LINEAR, GX_LINEAR);  // GX_LINEAR 1X filter
 	}
 /*
@@ -384,7 +393,7 @@ void GX_Flip(short width, short height, u8 * buffer, int pitch)
 	for (h = 0; h < height; h += 4)
 	{
 
-		for (w = 0; w < (width >> 2); w++)
+		for (w = 0; w < tilesX; w++)
 		{
 			*dst++ = *src1++;
 			*dst++ = *src2++;
@@ -410,7 +419,7 @@ void GX_Flip(short width, short height, u8 * buffer, int pitch)
         }
     }
 
-	DCFlushRange(GXtexture, width*height*2);
+	DCFlushRange(GXtexture, tilesX*tilesY*32);
 	GX_LoadTexObj(&GXtexobj, GX_TEXMAP0);
 
 	Mtx44	GXprojIdent;

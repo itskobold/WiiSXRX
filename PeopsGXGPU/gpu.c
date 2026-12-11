@@ -186,7 +186,9 @@ void DoTextSnapShot(int iNum) {
 	char szTxt[256];
 	char * pB;
 
-	sprintf(szTxt, "%s/peopsgx%03d.txt", getenv("HOME"), iNum);
+	if (getenv("HOME") == NULL)
+		return; // no home directory (as on Wii/GC): don't write anywhere
+	snprintf(szTxt, sizeof(szTxt), "%s/peopsgx%03d.txt", getenv("HOME"), iNum);
 
 	if ((txtfile = fopen(szTxt, "wb")) == NULL)
 		return;
@@ -240,10 +242,15 @@ void CALLBACK GPUmakeSnapshot()                    // snapshot of whole vram
 	header[0x2A] = 0x12;
 	header[0x2B] = 0x0B;
 
+	if (getenv("HOME") == NULL)
+		return; // no home directory (as on Wii/GC): don't write anywhere
+
 	// increment snapshot value & try to get filename
 	do {
 		snapshotnr++;
-		sprintf(filename, "%s/peopsgx%03ld.bmp", getenv("HOME"), snapshotnr);
+		if (snapshotnr > 999)
+			return;
+		snprintf(filename, sizeof(filename), "%s/peopsgx%03ld.bmp", getenv("HOME"), snapshotnr);
 
 		bmpfile = fopen(filename, "rb");
 		if (bmpfile == NULL)
@@ -256,16 +263,15 @@ void CALLBACK GPUmakeSnapshot()                    // snapshot of whole vram
 		return;
 
 	fwrite(header, 0x36, 1, bmpfile);
-	//TODO
-	//for (i = height - 1; i >= 0; i--) {
-	//	for (j = 0; j < 1024; j++) {
-	//		color = psxVuw[i * 1024 + j];
-	//		line[j * 3 + 2] = (color << 3) & 0xf1;
-	//		line[j * 3 + 1] = (color >> 2) & 0xf1;
-	//		line[j * 3 + 0] = (color >> 7) & 0xf1;
-	//	}
-	//	fwrite(line, 1024 * 3, 1, bmpfile);
-	//}
+	for (i = height - 1; i >= 0; i--) {
+		for (j = 0; j < 1024; j++) {
+			color = GETLE16(&psxVuw[i * 1024 + j]); // VRAM is little endian
+			line[j * 3 + 2] = (color << 3) & 0xf8;
+			line[j * 3 + 1] = (color >> 2) & 0xf8;
+			line[j * 3 + 0] = (color >> 7) & 0xf8;
+		}
+		fwrite(line, 1024 * 3, 1, bmpfile);
+	}
 	fwrite(empty, 0x2, 1, bmpfile);
 	fclose(bmpfile);
 
@@ -819,6 +825,12 @@ void PEOPS_GPUreadDataMem(unsigned long * pMem, int iSize) {
 	if (DataReadMode != DR_VRAMTRANSFER)
 		return;
 
+	// no transfer set up (GP1 0x04 without GP0 0xC0)
+	if (VRAMRead.ImagePtr == NULL) {
+		FinishedVRAMRead();
+		return;
+	}
+
 	GPUIsBusy;
 
 	// adjust read ptr, if necessary
@@ -987,6 +999,12 @@ void PEOPS_GPUwriteDataMem(unsigned long * pMem, int iSize) {
 	if (DataWriteMode == DR_VRAMTRANSFER) {
 		BOOL bFinished = FALSE;
 
+		// no transfer set up (GP1 0x04 without GP0 0xA0)
+		if (VRAMWrite.ImagePtr == NULL) {
+			FinishedVRAMWrite();
+			goto ENDVRAM;
+		}
+
 		// make sure we are in vram
 		while (VRAMWrite.ImagePtr >= psxVuw_eom)
 			VRAMWrite.ImagePtr -= iGPUHeight * 1024;
@@ -1023,6 +1041,8 @@ void PEOPS_GPUwriteDataMem(unsigned long * pMem, int iSize) {
 					}
 					VRAMWrite.RowsRemaining = VRAMWrite.Width;
 					VRAMWrite.ImagePtr += 1024 - VRAMWrite.Width;
+					if (VRAMWrite.ImagePtr >= psxVuw_eom)
+						VRAMWrite.ImagePtr -= iGPUHeight * 1024;
 				}
 
 				PUTLE16(VRAMWrite.ImagePtr, (unsigned short)(gdata>>16));
@@ -1035,6 +1055,8 @@ void PEOPS_GPUwriteDataMem(unsigned long * pMem, int iSize) {
 			VRAMWrite.RowsRemaining = VRAMWrite.Width;
 			VRAMWrite.ColsRemaining--;
 			VRAMWrite.ImagePtr += 1024 - VRAMWrite.Width;
+			if (VRAMWrite.ImagePtr >= psxVuw_eom)
+				VRAMWrite.ImagePtr -= iGPUHeight * 1024;
 			bFinished = TRUE;
 		}
 
@@ -1101,7 +1123,9 @@ void PEOPS_GPUwriteDataMem(unsigned long * pMem, int iSize) {
 				DEBUG_print("close",DBG_SDGECKOCLOSE);
 #endif //PEOPS_SDLOG
 				gpuDataC = gpuDataP = 0;
-				primFunc[gpuCommand]((unsigned char *) gpuDataM);
+				// this backend has no primitive handlers yet: don't call NULL
+				if (primFunc[gpuCommand])
+					primFunc[gpuCommand]((unsigned char *) gpuDataM);
 
 				//       if(dwEmuFixes&0x0001 || dwActFixes&0x0400)      // hack for emulating "gpu busy" in some games
 				//        iFakePrimBusy=4;

@@ -77,16 +77,27 @@ typedef struct {
 static void hleExecRet() {
 	EXEC *header = (EXEC*)PSXM(psxRegs.GPR.n.s0);
 
-	SysPrintf("ExecRet %x: %x\n", psxRegs.GPR.n.s0, header->ret);
+	if (header == NULL || psxMemAvail(psxRegs.GPR.n.s0) < sizeof(EXEC)) {
+		// Invalid header pointer: just return to the caller.
+		psxRegs.GPR.n.v0 = 0;
+		psxRegs.pc = psxRegs.GPR.n.ra;
+		psxBranchTest();
+		return;
+	}
 
-	psxRegs.GPR.n.ra = header->ret;
-	psxRegs.GPR.n.sp = header->_sp;
-	psxRegs.GPR.n.s8 = header->_fp;
-	psxRegs.GPR.n.gp = header->_gp;
-	psxRegs.GPR.n.s0 = header->base;
+	SysPrintf("ExecRet %x: %x\n", psxRegs.GPR.n.s0, SWAP32(header->ret));
+
+	// psxBios_Exec() stores these fields little-endian (guest byte order)
+	psxRegs.GPR.n.ra = SWAP32(header->ret);
+	psxRegs.GPR.n.sp = SWAP32(header->_sp);
+	psxRegs.GPR.n.s8 = SWAP32(header->_fp);
+	psxRegs.GPR.n.gp = SWAP32(header->_gp);
+	psxRegs.GPR.n.s0 = SWAP32(header->base);
 
 	psxRegs.GPR.n.v0 = 1;
 	psxRegs.pc = psxRegs.GPR.n.ra;
+
+	psxBranchTest();
 }
 
 void (*psxHLEt[256])() = {

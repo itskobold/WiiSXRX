@@ -103,7 +103,7 @@ long FRAN_SPU_shutdown(void);
 long FRAN_SPU_freeze(unsigned long ulFreezeMode,SPUFreeze_t * pF);
 void FRAN_SPU_setConfigFile(char *cfgfile);
 void FRAN_SPU_About();
-void FRAN_SPU_test();
+long FRAN_SPU_test(void);
 void FRAN_SPU_registerCallback(void (*callback)(void));
 void FRAN_SPU_registerCDDAVolume(void (*CDDAVcallback)(unsigned short,unsigned short));
 
@@ -341,7 +341,7 @@ unsigned char * CALLBACK Mooby2CDRgetBuffer(void);
 	      (void*)NULL_SPUopen}, \
 	    { "SPUclose", \
 	      (void*)NULL_SPUclose}, \
-	    { "SPUconfigure", \
+	    { "SPUsetConfigFile", \
 	      (void*)NULL_SPUsetConfigFile}, \
 	    { "SPUabout", \
 	      (void*)NULL_SPUabout}, \
@@ -380,7 +380,7 @@ unsigned char * CALLBACK Mooby2CDRgetBuffer(void);
 	      (void*)PEOPS_SPUopen}, \
 	    { "SPUclose", \
 	      (void*)PEOPS_SPUclose}, \
-	    { "SPUconfigure", \
+	    { "SPUsetConfigFile", \
 	      (void*)PEOPS_SPUsetConfigFile}, \
 	    { "SPUabout", \
 	      (void*)PEOPS_SPUabout}, \
@@ -421,7 +421,7 @@ unsigned char * CALLBACK Mooby2CDRgetBuffer(void);
 	      (void*)FRAN_SPU_open}, \
 	    { "SPUclose", \
 	      (void*)FRAN_SPU_close}, \
-	    { "SPUconfigure", \
+	    { "SPUsetConfigFile", \
 	      (void*)FRAN_SPU_setConfigFile}, \
 	    { "SPUabout", \
 	      (void*)FRAN_SPU_About}, \

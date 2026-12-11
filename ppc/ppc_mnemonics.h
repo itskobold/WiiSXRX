@@ -334,13 +334,20 @@
 
 
 /* shift ops */
+/* the 5-bit SH/MB/ME fields are masked so that an out-of-range value can
+ * never spill into the register/opcode fields of the instruction */
 #define RLWINM(REG_DST, REG_SRC, SHIFT, START, END) \
 	{int _src = (REG_SRC); int _dst = (REG_DST); \
-        INSTR = (0x54000000 | (_src << 21) | (_dst << 16) | (SHIFT << 11) | (START << 6) | (END << 1));}
+        INSTR = (0x54000000 | (_src << 21) | (_dst << 16) | (((SHIFT) & 31) << 11) | (((START) & 31) << 6) | (((END) & 31) << 1));}
 
 #define RLWINM_(REG_DST, REG_SRC, SHIFT, START, END) \
 	{int _src = (REG_SRC); int _dst = (REG_DST); \
-        INSTR = (0x54000001 | (_src << 21) | (_dst << 16) | (SHIFT << 11) | (START << 6) | (END << 1));}
+        INSTR = (0x54000001 | (_src << 21) | (_dst << 16) | (((SHIFT) & 31) << 11) | (((START) & 31) << 6) | (((END) & 31) << 1));}
+
+/* rotate left word immediate then mask insert */
+#define RLWIMI(REG_DST, REG_SRC, SHIFT, START, END) \
+	{int _src = (REG_SRC); int _dst = (REG_DST); \
+        INSTR = (0x50000000 | (_src << 21) | (_dst << 16) | (((SHIFT) & 31) << 11) | (((START) & 31) << 6) | (((END) & 31) << 1));}
 
 #define CLRRWI(REG_DST, REG_SRC, LEN) \
 	RLWINM(REG_DST, REG_SRC, 0, 0, 31-LEN)
@@ -370,7 +377,7 @@
 #define SRAWI(REG_DST, REG_SRC, SHIFT) \
 	{int _src = (REG_SRC); int _dst = (REG_DST); int _shift = (SHIFT); \
         if (_shift==0) {MR(REG_DST, REG_SRC)} else \
-        INSTR = (0x7C000670 | (_src << 21) | (_dst << 16) | (_shift << 11));}
+        INSTR = (0x7C000670 | (_src << 21) | (_dst << 16) | ((_shift & 31) << 11));}
 
 #define RLWNM(REG_DST, REG_SRC, REG_SHIFT, START, END) \
 	{int _src = (REG_SRC), _shift = (REG_SHIFT); int _dst = (REG_DST); \

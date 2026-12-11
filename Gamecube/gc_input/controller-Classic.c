@@ -100,7 +100,7 @@ static button_t menu_combos[] = {
 	{ 0, CLASSIC_CTRL_BUTTON_PLUS|CLASSIC_CTRL_BUTTON_B, "Plus+B" },
 	{ 1, CLASSIC_CTRL_BUTTON_ZL|CLASSIC_CTRL_BUTTON_ZR, "ZL+ZR" },
 	{ 2, CLASSIC_CTRL_BUTTON_HOME, "Home" },
-	{ 3, WPAD_BUTTON_PLUS|WPAD_BUTTON_MINUS, "+ & -" },
+	{ 3, CLASSIC_CTRL_BUTTON_PLUS|CLASSIC_CTRL_BUTTON_MINUS, "+ & -" },
 };
 
 
@@ -290,7 +290,8 @@ static void refreshAvailable(void){
 		if(err == WPAD_ERR_NONE &&
 		   expType == WPAD_EXP_CLASSIC){
 			controller_Classic.available[i] = 1;
-			WPAD_SetDataFormat(i, WPAD_DATA_EXPANSION);
+			// expansion data is always reported; keep IR on for the menu pointer
+			WPAD_SetDataFormat(i, WPAD_FMT_BTNS_ACC_IR);
 		} else
 			controller_Classic.available[i] = 0;
 	}

@@ -106,8 +106,7 @@ void InputStatusBar::drawComponent(Graphics& gfx)
 	else
 	{
 		IplFont::getInstance().drawInit(activeColor);
-		sprintf(buffer,"%s",CdromLabel);
-		IplFont::getInstance().drawString((int) box_x + 15, (int) text_y, buffer, 0.8, false);
+		snprintf(buffer,sizeof(buffer),"%s",CdromLabel);
 		text_y += 20*IplFont::getInstance().drawStringWrap((int) box_x + 15, (int) text_y, buffer, 0.8, false, width - 2*15, 20);
     sprintf(buffer,"%s",(!Config.PsxType) ? "NTSC":"PAL");
 		text_y += 13;
@@ -212,6 +211,7 @@ void InputStatusBar::drawComponent(Graphics& gfx)
 			break;
 #endif
 		case PADTYPE_NONE:
+		default:	// e.g. a Wii pad type in the settings of a GameCube build
 			gfx.setColor(inactiveColor);
 			IplFont::getInstance().drawInit(inactiveColor);
 			statusIcon = Resources::getInstance().getImage(Resources::IMAGE_CONTROLLER_EMPTY);
@@ -231,6 +231,8 @@ void InputStatusBar::drawComponent(Graphics& gfx)
 			IplFont::getInstance().drawString((int) base_x+37, (int) base_y+52, buffer, 0.8, true);
 		}
 		//draw icon
+		if (!statusIcon)
+			statusIcon = Resources::getInstance().getImage(Resources::IMAGE_CONTROLLER_EMPTY);
 		statusIcon->activateImage(GX_TEXMAP0);
 		GX_SetTevColorIn(GX_TEVSTAGE0,GX_CC_ZERO,GX_CC_ZERO,GX_CC_ZERO,GX_CC_RASC);
 		GX_SetTevColorOp(GX_TEVSTAGE0,GX_TEV_ADD,GX_TB_ZERO,GX_CS_SCALE_1,GX_TRUE,GX_TEVPREV);

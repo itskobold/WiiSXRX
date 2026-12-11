@@ -111,27 +111,32 @@ void CueParser::parse() throw(Exception)
       return;
    }
 
-   bool doneReading = false;
-
-   theCueSheet.exceptions(ios::eofbit|ios::badbit|ios::failbit);
+   bool doneReading = true;
    string thisLine;
 
    try
    {
       TrackInfo thisTrack;
 
-      getline(theCueSheet, thisLine);
-      doneReading = true;
-			// the file name is whatever is in the " marks
-      std::string::size_type firstpos = thisLine.find('"');
-      std::string::size_type lastpos = thisLine.rfind('"');
-      cuefilename = thisLine.substr(firstpos + 1, lastpos - firstpos - 1);
-
-      while(theCueSheet)
+         // read line by line; a last line without a newline still counts
+      while(getline(theCueSheet, thisLine))
       {
-         getline(theCueSheet, thisLine);
          string firstWord = word(thisLine, 1);
-         if (firstWord == "TRACK")
+         if (firstWord == "FILE")
+         {
+            if (cuefilename.empty())
+            {
+                  // the file name is whatever is in the " marks, or
+                  // the second word if it isn't quoted
+               std::string::size_type firstpos = thisLine.find('"');
+               std::string::size_type lastpos = thisLine.rfind('"');
+               if (firstpos != std::string::npos && lastpos > firstpos)
+                  cuefilename = thisLine.substr(firstpos + 1, lastpos - firstpos - 1);
+               else
+                  cuefilename = word(thisLine, 2);
+            }
+         }
+         else if (firstWord == "TRACK")
          {
             thisTrack.trackNumber = atoi(word(thisLine,2).c_str());
             doneReading = false;
@@ -154,19 +159,21 @@ void CueParser::parse() throw(Exception)
          }
          else
          {
-            // whatever, we'll just skip this...
+            // REM, CATALOG, ... we'll just skip this...
          }
       }
    }
    catch(std::exception& e)
    {
-      if (!doneReading)
-      {
-         Exception exc(string("Error reading cue sheet ") + cuename);
-         exc.addText(string(e.what()));
-         THROW(exc);
-      }
-   }   
+      Exception exc(string("Error reading cue sheet ") + cuename);
+      exc.addText(string(e.what()));
+      THROW(exc);
+   }
+   if (!doneReading)
+   {
+      Exception exc(string("Error reading cue sheet ") + cuename);
+      THROW(exc);
+   }
 }
 
 std::string CueParser::fileExists(const std::string& file)
@@ -194,22 +201,18 @@ void CCDParser::parse() throw(Exception)
       return;
    }
 
-   bool doneReading = false;
-   theCueSheet.exceptions(ios::eofbit|ios::badbit|ios::failbit);
    string thisLine;
 
    try
    {
       TrackInfo thisTrack;
 
-      doneReading = false;
-
 			// the file name is whatever the .ccd is changed to .img
       cuefilename = cuename.substr(0,cuename.rfind('.')) + std::string(".img");
 
-      while(theCueSheet)
+         // read line by line; a last line without a newline still counts
+      while(getline(theCueSheet, thisLine))
       {
-         getline(theCueSheet, thisLine);
          string firstWord = word(thisLine, 1);
          if (firstWord == "[TRACK")
          {
@@ -218,15 +221,15 @@ void CCDParser::parse() throw(Exception)
          else if (firstWord == "INDEX")
          {
             // we need INDEX 01
-            if (atoi(word(thisLine,2).c_str()) == 1)
+            std::string::size_type eq = thisLine.find('=');
+            if (atoi(word(thisLine,2).c_str()) == 1 && eq != std::string::npos)
             {
                   // the number after the = sign is the 
                   // absolute frame
-               std::string frame(thisLine.substr(thisLine.find('=')+1));
+               std::string frame(thisLine.substr(eq+1));
                thisTrack.trackStart = CDTime(atoi(frame.c_str()), CDTime::abFrame);
                tiv.push_back(thisTrack);
                thisTrack = TrackInfo();
-               doneReading = true;
             }
          }
          else
@@ -237,13 +240,15 @@ void CCDParser::parse() throw(Exception)
    }
    catch(std::exception& e)
    {
-      if (!doneReading)
-      {
-         Exception exc(string("Error reading cue sheet ") + cuename);
-         exc.addText(string(e.what()));
-         THROW(exc);
-      }
-   }   
+      Exception exc(string("Error reading cue sheet ") + cuename);
+      exc.addText(string(e.what()));
+      THROW(exc);
+   }
+   if (tiv.empty())
+   {
+      Exception exc(string("Error reading cue sheet ") + cuename);
+      THROW(exc);
+   }
 }
 
 std::string CCDParser::fileExists(const std::string& file)

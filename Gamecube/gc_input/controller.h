@@ -29,8 +29,10 @@
 #define CONTROLLER_H
 
 #include <stdio.h>
+#include <gctypes.h>
+#include <gcbool.h>
 
-extern char padNeedScan, wpadNeedScan;
+extern volatile char padNeedScan, wpadNeedScan, wupcNeedScan, wiidrcNeedScan;
 extern u32 gc_connected;
 
 void control_info_init(void);
@@ -52,8 +54,9 @@ typedef union {
 		unsigned R_DPAD           : 1;
 		unsigned U_DPAD           : 1;
 		unsigned START_BUTTON     : 1;
-		unsigned L3_BUTTON        : 1;
+		// big-endian bitfields: R3 is bit 2, L3 is bit 1 (as on the PS1 pad)
 		unsigned R3_BUTTON        : 1;
+		unsigned L3_BUTTON        : 1;
 		unsigned SELECT_BUTTON    : 1;	
 	};
 } _BUTTONS;

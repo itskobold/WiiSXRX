@@ -34,11 +34,15 @@ Focus::Focus()
 		  buttonsPressed(0),
 		  focusList(0),
 		  primaryFocusOwner(0),
-		  secondaryFocusOwner(0)
+		  secondaryFocusOwner(0),
+		  currentFrame(0)
 {
+	previousButtonsPressed = 0;
 	for (int i=0; i<4; i++) {
 		previousButtonsWii[i] = 0;
 		previousButtonsGC[i] = 0;
+		previousButtonsWiiUPro[i] = 0;
+		previousButtonsWiiUGamepad[i] = 0;
 	}
 }
 
@@ -120,7 +124,7 @@ void Focus::updateFocus()
 				buttonsDown = 0;
 			}
 			if (primaryFocusOwner) primaryFocusOwner = primaryFocusOwner->updateFocus(focusDirection,buttonsDown);
-			else primaryFocusOwner = currentFrame->updateFocus(focusDirection,buttonsDown);
+			else if (currentFrame) primaryFocusOwner = currentFrame->updateFocus(focusDirection,buttonsDown);
 			previousButtonsGC[i] = currentButtonsGC;
 			break;
 		}
@@ -174,13 +178,15 @@ void Focus::updateFocus()
 				buttonsDown = 0;
 			}
 			if (primaryFocusOwner) primaryFocusOwner = primaryFocusOwner->updateFocus(focusDirection,buttonsDown);
-			else primaryFocusOwner = currentFrame->updateFocus(focusDirection,buttonsDown);
+			else if (currentFrame) primaryFocusOwner = currentFrame->updateFocus(focusDirection,buttonsDown);
 			previousButtonsWii[i] = wiiPad[i].btns_h;
 			break;
 		}
 		else if (currentButtonsWiiUPro ^ previousButtonsWiiUPro[i])
 		{
-			switch (currentButtonsWiiUPro & 0xc0030000) {
+			// act on newly pressed buttons only, like the other pads
+			u32 currentButtonsDownWiiUPro = (currentButtonsWiiUPro ^ previousButtonsWiiUPro[i]) & currentButtonsWiiUPro;
+			switch (currentButtonsDownWiiUPro & 0xc0030000) {
 			case WPAD_CLASSIC_BUTTON_LEFT:
 				focusDirection = DIRECTION_LEFT;
 				break;
@@ -196,21 +202,23 @@ void Focus::updateFocus()
 			default:
 				focusDirection = DIRECTION_NONE;
 			}
-			if (currentButtonsWiiUPro & WPAD_CLASSIC_BUTTON_A) buttonsDown |= ACTION_SELECT;
-			if (currentButtonsWiiUPro & WPAD_CLASSIC_BUTTON_B) buttonsDown |= ACTION_BACK;
+			if (currentButtonsDownWiiUPro & WPAD_CLASSIC_BUTTON_A) buttonsDown |= ACTION_SELECT;
+			if (currentButtonsDownWiiUPro & WPAD_CLASSIC_BUTTON_B) buttonsDown |= ACTION_BACK;
 			if (freezeAction)
 			{
 				focusDirection = DIRECTION_NONE;
 				buttonsDown = 0;
 			}
 			if (primaryFocusOwner) primaryFocusOwner = primaryFocusOwner->updateFocus(focusDirection, buttonsDown);
-			else primaryFocusOwner = currentFrame->updateFocus(focusDirection, buttonsDown);
+			else if (currentFrame) primaryFocusOwner = currentFrame->updateFocus(focusDirection, buttonsDown);
 			previousButtonsWiiUPro[i] = currentButtonsWiiUPro;
 			break;
 		}
 		else if (currentButtonsWiiUGamepad ^ previousButtonsWiiUGamepad[i])
 		{
-			switch (currentButtonsWiiUGamepad & 0x0F00) {
+			// act on newly pressed buttons only, like the other pads
+			u16 currentButtonsDownWiiUGamepad = (currentButtonsWiiUGamepad ^ previousButtonsWiiUGamepad[i]) & currentButtonsWiiUGamepad;
+			switch (currentButtonsDownWiiUGamepad & 0x0F00) {
 			case WIIDRC_BUTTON_LEFT:
 				focusDirection = DIRECTION_LEFT;
 				break;
@@ -226,15 +234,15 @@ void Focus::updateFocus()
 			default:
 				focusDirection = DIRECTION_NONE;
 			}
-			if (currentButtonsWiiUGamepad & WIIDRC_BUTTON_A) buttonsDown |= ACTION_SELECT;
-			if (currentButtonsWiiUGamepad & WIIDRC_BUTTON_B) buttonsDown |= ACTION_BACK;
+			if (currentButtonsDownWiiUGamepad & WIIDRC_BUTTON_A) buttonsDown |= ACTION_SELECT;
+			if (currentButtonsDownWiiUGamepad & WIIDRC_BUTTON_B) buttonsDown |= ACTION_BACK;
 			if (freezeAction)
 			{
 				focusDirection = DIRECTION_NONE;
 				buttonsDown = 0;
 			}
 			if (primaryFocusOwner) primaryFocusOwner = primaryFocusOwner->updateFocus(focusDirection, buttonsDown);
-			else primaryFocusOwner = currentFrame->updateFocus(focusDirection, buttonsDown);
+			else if (currentFrame) primaryFocusOwner = currentFrame->updateFocus(focusDirection, buttonsDown);
 			previousButtonsWiiUGamepad[i] = currentButtonsWiiUGamepad;
 			break;
 		}

@@ -258,16 +258,27 @@ int OpenPlugins() {
 void ClosePlugins() {
 	int ret;
 
-	ret = CDR_close();
-	if (ret < 0) { SysPrintf("Error Closing CDR Plugin\n"); return; }
-	ret = SPU_close();
-	if (ret < 0) { SysPrintf("Error Closing SPU Plugin\n"); return; }
-	ret = PAD1_close();
-	if (ret < 0) { SysPrintf("Error Closing PAD1 Plugin\n"); return; }
-	ret = PAD2_close();
-	if (ret < 0) { SysPrintf("Error Closing PAD2 Plugin\n"); return; }
-	ret = GPU_close();
-	if (ret < 0) { SysPrintf("Error Closing GPU Plugin\n"); return; }
+	// one plugin failing to close must not leave the others open
+	if (CDR_close) {
+		ret = CDR_close();
+		if (ret < 0) SysPrintf("Error Closing CDR Plugin\n");
+	}
+	if (SPU_close) {
+		ret = SPU_close();
+		if (ret < 0) SysPrintf("Error Closing SPU Plugin\n");
+	}
+	if (PAD1_close) {
+		ret = PAD1_close();
+		if (ret < 0) SysPrintf("Error Closing PAD1 Plugin\n");
+	}
+	if (PAD2_close) {
+		ret = PAD2_close();
+		if (ret < 0) SysPrintf("Error Closing PAD2 Plugin\n");
+	}
+	if (GPU_close) {
+		ret = GPU_close();
+		if (ret < 0) SysPrintf("Error Closing GPU Plugin\n");
+	}
 
 	if (Config.UseNet) {
 		NET_pause();

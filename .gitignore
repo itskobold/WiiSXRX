@@ -1,0 +1,12 @@
+# Build outputs
+Gamecube/build/
+Gamecube/build_wii/
+Gamecube/build_gc/
+Gamecube/*.dol
+Gamecube/*.elf
+Gamecube/*.map
+build.log
+temp.log
+
+# OS / Editor files
+.DS_Store

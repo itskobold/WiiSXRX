@@ -31,7 +31,7 @@
 #include "wiiSXconfig.h"
 
 extern virtualControllers_t virtualControllers[2];
-extern int stop;
+extern volatile int stop;
 
 // Use to invoke func on the mapped controller with args
 #define DO_CONTROL(Control,func,args...) \
@@ -67,7 +67,9 @@ long PAD__readPort1(PadDataS* ppad)
 	int Control = 0;
 #if defined(WII) && !defined(NO_BT)
 	//Need to switch between Classic and WiimoteNunchuck if user swapped extensions
-	if (padType[virtualControllers[Control].number] == PADTYPE_WII)
+	if (virtualControllers[Control].inUse && virtualControllers[Control].control != NULL &&
+	    virtualControllers[Control].number >= 0 && virtualControllers[Control].number < 4 &&
+	    padType[Control] == PADTYPE_WII)
 	{
 		if (virtualControllers[Control].control != &controller_WiiUPro &&
 			virtualControllers[Control].control != &controller_WiiUGamepad)
@@ -83,7 +85,7 @@ long PAD__readPort1(PadDataS* ppad)
 		}
 	}
 #endif
-	if(virtualControllers[Control].inUse)
+	if(virtualControllers[Control].inUse && virtualControllers[Control].control != NULL)
 		if(DO_CONTROL(Control, GetKeys, (BUTTONS*)&PAD_1, virtualControllers[Control].config))
 			stop = 1;
 
@@ -110,7 +112,9 @@ long PAD__readPort2(PadDataS* ppad)
 	int Control = 1;
 #if defined(WII) && !defined(NO_BT)
 	//Need to switch between Classic and WiimoteNunchuck if user swapped extensions
-	if (padType[virtualControllers[Control].number] == PADTYPE_WII)
+	if (virtualControllers[Control].inUse && virtualControllers[Control].control != NULL &&
+	    virtualControllers[Control].number >= 0 && virtualControllers[Control].number < 4 &&
+	    padType[Control] == PADTYPE_WII)
 	{
 		if (virtualControllers[Control].control != &controller_WiiUPro &&
 			virtualControllers[Control].control != &controller_WiiUGamepad)
@@ -126,7 +130,7 @@ long PAD__readPort2(PadDataS* ppad)
 		}
 	}
 #endif
-	if(virtualControllers[Control].inUse)
+	if(virtualControllers[Control].inUse && virtualControllers[Control].control != NULL)
 		if(DO_CONTROL(Control, GetKeys, (BUTTONS*)&PAD_2, virtualControllers[Control].config))
 			stop = 1;
 

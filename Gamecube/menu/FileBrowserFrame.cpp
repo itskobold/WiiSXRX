@@ -98,6 +98,11 @@ struct ButtonInfo
 
 FileBrowserFrame::FileBrowserFrame()
 {
+	for (int i = 0; i < 4; i++)
+	{
+		previousButtonsGC[i] = 0;
+		previousButtonsWii[i] = 0;
+	}
 	for (int i = 0; i < NUM_FRAME_BUTTONS; i++)
 		FRAME_BUTTONS[i].button = new menu::Button(FRAME_BUTTONS[i].buttonStyle, &FRAME_BUTTONS[i].buttonString,
 										FRAME_BUTTONS[i].x, FRAME_BUTTONS[i].y,
@@ -165,7 +170,11 @@ void FileBrowserFrame::drawChildren(menu::Graphics &gfx)
 #ifdef HW_RVL
 		WPADData* wiiPad = menu::Input::getInstance().getWpad();
 #endif
-		for (int i=0; i<4; i++)
+		// No list to page through or sort (an error message is up while
+		// the directory couldn't be read): ignore the paging buttons
+		const bool haveList = !menu::MessageBox::getInstance().getActive() &&
+		                      dir_entries != NULL && num_entries > 0 && max_page > 0;
+		for (int i=0; haveList && i<4; i++)
 		{
 			u16 currentButtonsGC = PAD_ButtonsHeld(i);
 			if (currentButtonsGC ^ previousButtonsGC[i])
@@ -282,12 +291,16 @@ void Func_PrevPage()
 {
 	if(current_page > 0) current_page -= 1;
 	fileBrowserFrame_FillPage();
+	// the Prev button may have just been turned off while focused
+	menu::Focus::getInstance().clearPrimaryFocus();
 }
 
 void Func_NextPage()
 {
 	if(current_page+1 < max_page) current_page +=1;
 	fileBrowserFrame_FillPage();
+	// the Next button may have just been turned off while focused
+	menu::Focus::getInstance().clearPrimaryFocus();
 }
 
 extern MenuContext *pMenuContext;
@@ -359,7 +372,11 @@ void fileBrowserFrame_OpenDirectory(fileBrowser_file* dir)
 	if(num_entries <= 0)
 	{
 		if(dir_entries) { free(dir_entries); dir_entries = NULL; }
-		fileBrowserFrame_Error(dir, num_entries);
+		int error_code = num_entries;
+		num_entries = 0;
+		max_page = 0;
+		current_page = 0;
+		fileBrowserFrame_Error(dir, error_code);
 		return;
 	}
 
@@ -389,8 +406,8 @@ void fileBrowserFrame_Error(fileBrowser_file* dir, int error_code)
   	sprintf(feedback_string,"SMB failed to connect");
 	}
 	//set first entry to read 'error' and return to main menu
-	else if(dir->name)
-	  sprintf(feedback_string,"Error opening directory \"%s\"",&dir->name[0]);
+	else if(dir && dir->name[0] != '\0')
+	  snprintf(feedback_string,sizeof(feedback_string),"Error opening directory \"%s\"",&dir->name[0]);
 	else
 	  strcpy(feedback_string,"An error occured");
 /*	FRAME_BUTTONS[2].buttonString = feedback_string;
@@ -442,9 +459,13 @@ void fileBrowserFrame_FillPage()
 	if (current_page+1 < max_page) FRAME_BUTTONS[1].button->setActive(true);
 	//set default focus past "." and ".." entries
 	int default_index = 0;
-	while ( (!strcmp(filenameFromAbsPath(dir_entries[default_index+(current_page*NUM_FILE_SLOTS)].name),".") ||
-			 !strcmp(filenameFromAbsPath(dir_entries[default_index+(current_page*NUM_FILE_SLOTS)].name),"..")) &&
-			 num_entries > default_index+1 ) default_index++;
+	const int page_start = current_page*NUM_FILE_SLOTS;
+	while ( dir_entries != NULL &&
+	        page_start + default_index + 1 < num_entries &&
+	        default_index + 1 < NUM_FILE_SLOTS &&
+	        (!strcmp(filenameFromAbsPath(dir_entries[default_index+page_start].name),".") ||
+	         !strcmp(filenameFromAbsPath(dir_entries[default_index+page_start].name),"..")) )
+		default_index++;
 	pMenuContext->getFrame(MenuContext::FRAME_FILEBROWSER)->setDefaultFocus(FRAME_BUTTONS[default_index+2].button);
 }
 
@@ -461,10 +482,13 @@ void newCD(fileBrowser_file *file);
 void fileBrowserFrame_LoadFile(int i)
 {
 	char feedback_string[256] = "Failed to load ISO";
+	if(dir_entries == NULL || i < 0 || i >= num_entries)
+		return;
 	if(dir_entries[i].attr & FILE_BROWSER_ATTR_DIR){
 		// Here we are 'recursing' into a subdirectory
 		// We have to do a little dance here to avoid a dangling pointer
 		fileBrowser_file* dir = (fileBrowser_file*)malloc( sizeof(fileBrowser_file) );
+		if(!dir) return;
 		memcpy(dir, dir_entries+i, sizeof(fileBrowser_file));
 		fileBrowserFrame_OpenDirectory(dir);
 		free(dir);
@@ -491,7 +515,7 @@ void fileBrowserFrame_LoadFile(int i)
 			char RomInfo[512] = "";
 			char buffer [50];
 			strcat(RomInfo,feedback_string);
-			sprintf(buffer,"\nCD-ROM Label: %s\n",CdromLabel);
+			snprintf(buffer,sizeof(buffer),"\nCD-ROM Label: %s\n",CdromLabel);
 			strcat(RomInfo,buffer);
 			sprintf(buffer,"CD-ROM ID: %s\n", CdromId);
 			strcat(RomInfo,buffer);
@@ -578,8 +602,15 @@ void fileBrowserFrame_LoadFile(int i)
 void fileBrowserFrame_AutoBootFile()
 {
 	int i;
-	for(i = 0; i < num_entries - 1; i++)
+	if(dir_entries == NULL || num_entries <= 0)
+		return;   // the directory couldn't be read; its error is already shown
+	for(i = 0; i < num_entries; i++)
 		if(strcasestr(dir_entries[i].name, AutobootROM) != NULL)
-			break;
-	fileBrowserFrame_LoadFile(i);
+		{
+			fileBrowserFrame_LoadFile(i);
+			return;
+		}
+	menu::MessageBox::getInstance().setMessage("Autoboot game not found");
+	pMenuContext->setActiveFrame(MenuContext::FRAME_MAIN);
+	Autoboot = false;
 }

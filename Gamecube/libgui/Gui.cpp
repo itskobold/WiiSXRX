@@ -34,12 +34,13 @@ extern "C" {
 #endif 
 }
 
-extern char shutdown;
+extern volatile char shutdown;
 
 namespace menu {
 
 Gui::Gui()
-	: fade(9)
+	: gfx(NULL),
+	  fade(9)
 {
 	menuLogo = new Logo();
 	menuLogo->setLocation(570.0, 70.0, -150.0);
@@ -54,6 +55,8 @@ Gui::~Gui()
 
 void Gui::setVmode(GXRModeObj *vmode)
 {
+	if (gfx)
+		delete gfx;
 	gfx = new Graphics(vmode);
 	IplFont::getInstance().setVmode(vmode);
 }

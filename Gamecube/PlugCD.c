@@ -57,9 +57,7 @@ __inline unsigned long time2addr(unsigned char *time)
 long getTN(unsigned char* buffer)
 {
 	int numtracks = getNumTracks();
-	sprintf(txtbuffer, "getTN: cd.tl[0].num %i numtracks %i",CD.tl[0].num, numtracks);
-  DEBUG_print(txtbuffer, DBG_CDR4);
- 	if (-1 == numtracks) {
+ 	if (numtracks <= 0) {
 		buffer[0]=buffer[1]=1;
     return -1;
  	}
@@ -200,7 +198,7 @@ void openCue(fileBrowser_file* cueFile)
 			nxttok(); // Read and discard the "01"
 			char* track_start = nxttok(); // mm:ss:ff format
 			SysPrintf("Track beginning at %s\n", track_start);
-			track_start[2] = track_start[4] = 0; // Null out the ':'
+			track_start[2] = track_start[5] = 0; // Null out the ':'
 			// Parse the start index to the start value
 			CD.tl[CD.numtracks-1].start[0] = atoi(track_start+0);
 			CD.tl[CD.numtracks-1].start[1] = atoi(track_start+3);
@@ -277,9 +275,9 @@ unsigned char* getSector(int subchannel)
 }
 
 // returns the number of tracks
-char getNumTracks()
+int getNumTracks()
 {
-	return CD.numtracks;
+	return CD.tl ? CD.numtracks : -1;
 }
 
 void readit(unsigned long addr)
@@ -314,11 +312,15 @@ void readit(unsigned long addr)
 	}
 	else */
 	{
-	  isoFile_seekFile(&isoFile,CD.sector, FILE_BROWSER_SEEK_SET);
-	  if(CD.sector + BUFFER_SIZE > isoFile.size)
-      isoFile_readFile(&isoFile,CD.buffer,isoFile.size-CD.sector); //read till the end
-    else
-      isoFile_readFile(&isoFile,CD.buffer,BUFFER_SIZE);            //read buffer size
+	  // sectors past the end of the image read as zeroes
+	  memset(CD.buffer, 0, BUFFER_SIZE);
+	  if((unsigned long)CD.sector < (unsigned long)isoFile.size) {
+	    isoFile_seekFile(&isoFile,CD.sector, FILE_BROWSER_SEEK_SET);
+	    if((unsigned long)isoFile.size - CD.sector < BUFFER_SIZE)
+	      isoFile_readFile(&isoFile,CD.buffer,isoFile.size-CD.sector); //read till the end
+	    else
+	      isoFile_readFile(&isoFile,CD.buffer,BUFFER_SIZE);            //read buffer size
+	  }
 	}
 
 	CD.bufferPos = CD.sector;
@@ -363,6 +365,8 @@ long CDR__shutdown(void) {
 long CDR__close(void) {
   if(CD.tl)
 	  free(CD.tl);
+  CD.tl = NULL;
+  CD.numtracks = 0;
 	return 0;
 }
 

@@ -44,7 +44,10 @@ void psxDma4(u32 madr, u32 bcr, u32 chcr) { // SPU
 #endif
 				break;
 			}
-			SPU_writeDMAMem(ptr, (bcr >> 16) * (bcr & 0xffff) * 2);
+			size = (bcr >> 16) * (bcr & 0xffff) * 2; // in halfwords
+			// never read past the end of the emulated memory buffer
+			if (size > psxMemAvail(madr) / 2) size = psxMemAvail(madr) / 2;
+			SPU_writeDMAMem(ptr, size);
 			break;
 
 		case 0x01000200: //spu to cpu transfer
@@ -59,9 +62,12 @@ void psxDma4(u32 madr, u32 bcr, u32 chcr) { // SPU
 #endif
 				break;
 			}
-			size = (bcr >> 16) * (bcr & 0xffff) * 2;
-    		SPU_readDMAMem(ptr, size);
-			psxCpu->Clear(madr, size);
+			size = (bcr >> 16) * (bcr & 0xffff) * 2; // in halfwords
+			// never write past the end of the emulated memory buffer
+			if (size > psxMemAvailW(madr) / 2) size = psxMemAvailW(madr) / 2;
+			if (size == 0) break;
+			SPU_readDMAMem(ptr, size);
+			psxCpu->Clear(madr, (size + 1) / 2); // Clear() takes 32-bit words
 			break;
 
 #ifdef DEBUG_DMA
@@ -97,7 +103,9 @@ void psxDma2(u32 madr, u32 bcr, u32 chcr) { // GPU
 #endif
 				break;
 			}
-			size = (bcr >> 16) * (bcr & 0xffff);
+			size = (bcr >> 16) * (bcr & 0xffff); // in words
+			if (size > psxMemAvailW(madr) / 4) size = psxMemAvailW(madr) / 4;
+			if (size == 0) break;
 			GPU_readDataMem((unsigned long*)ptr, size);
 			psxCpu->Clear(madr, size);
 			break;
@@ -114,9 +122,10 @@ void psxDma2(u32 madr, u32 bcr, u32 chcr) { // GPU
 #endif
 				break;
 			}
-			size = (bcr >> 16) * (bcr & 0xffff);
-			GPU_writeDataMem((unsigned long*)ptr, size);
+			size = (bcr >> 16) * (bcr & 0xffff); // in words
 			GPUDMA_INT((size / 4) / BIAS);
+			if (size > psxMemAvail(madr) / 4) size = psxMemAvail(madr) / 4;
+			GPU_writeDataMem((unsigned long*)ptr, size);
 #ifdef PROFILE
 	end_section(GFX_SECTION);
 #endif
@@ -153,6 +162,8 @@ void gpuInterrupt() {
 
 void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 	u32 *mem = (u32 *)PSXM(madr);
+	u32 *ram = (u32 *)psxM;
+	u32 words;
 
 #ifdef DEBUG_DMA
 	sprintf(txtbuffer,"*** DMA6 OT *** %08x addr = %08x size = %08x\n", chcr, madr, bcr);
@@ -169,11 +180,17 @@ void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 			return;
 		}
 
-		while (bcr--) {
-			*mem-- = SWAPu32((madr - 4) & 0xffffff);
-			madr -= 4;
+		// OTC: build a reverse linked list of 'words' entries ending at madr,
+		// the last (lowest) entry being the 0xffffff terminator.
+		// Only the low 16 bits of BCR are used; 0 means 0x10000 words.
+		words = bcr & 0xffff;
+		if (words == 0) words = 0x10000;
+		madr &= 0x1ffffc; // stay inside the 2MB of PSX RAM
+		while (--words) {
+			ram[madr >> 2] = SWAPu32((madr - 4) & 0xffffff);
+			madr = (madr - 4) & 0x1ffffc;
 		}
-		mem++; *mem = SWAPu32(0xffffff);
+		ram[madr >> 2] = SWAPu32(0xffffff);
 	}
 #ifdef DEBUG_DMA
 	else {

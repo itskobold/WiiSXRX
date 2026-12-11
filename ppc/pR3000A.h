@@ -68,7 +68,7 @@
 #undef PC_REC8
 #undef PC_REC16
 #undef PC_REC32
-#define PC_REC(x)	(psxRecLUT[x >> 16] + (x & 0xffff))
+#define PC_REC(x)	(psxRecLUT[(x) >> 16] + ((x) & 0xffff))
 #define PC_REC8(x)	(*(u8 *)PC_REC(x))
 #define PC_REC16(x) (*(u16*)PC_REC(x))
 #define PC_REC32(x) (*(u32*)PC_REC(x))
@@ -109,7 +109,7 @@ extern void SysRunGui();
 extern void SysMessage(char *fmt, ...);
 extern void SysReset();
 extern void SysPrintf(char *fmt, ...);
-extern int stop;
+extern volatile int stop;
 
 /* structs */
 typedef struct {

@@ -15,6 +15,7 @@ http://mooby.psxfanatics.com
 #include "Utils.hpp"
 
 #include <sstream>
+#include <memory>
 
 #include <stdio.h>
 
@@ -60,17 +61,16 @@ FileInterface* FileInterfaceFactory(const std::string& filename,
                                     string& extension, int type)
 {
 		// for every file type that's supported, try to match the extension
-   FileInterface* image;
-   char buf[1024];
-   memset( buf, '\0', 1024 );
+   std::unique_ptr<FileInterface> image;
+   std::string::size_type dot = filename.find_last_of('.');
+   std::string base = (dot == std::string::npos) ? filename : filename.substr(0, dot);
+   extension = (dot == std::string::npos) ? std::string() : filename.substr(dot);
 
    if (extensionMatches(filename, ".ccd"))
    {
       moobyMessage("Please open the image and not the ccd file.");
-      image = new UncompressedFileInterface(1);
-      extension = filename.substr(filename.find_last_of('.'));
-      filename.copy(buf, filename.find_last_of('.'));
-      image->openFile(buf + string(".img"), type);
+      image.reset(new UncompressedFileInterface(1));
+      image->openFile(base + string(".img"), type);
    }
 
 		// the CUE interface will take the name of the file
@@ -78,10 +78,9 @@ FileInterface* FileInterfaceFactory(const std::string& filename,
    else if (extensionMatches(filename, ".cue"))
    {
       moobyMessage("Please open the image and not the cue sheet.");
-      extension = filename.substr(filename.find_last_of('.'));
       CueParser cp(filename);
       cp.parse();
-      image = new UncompressedFileInterface(1);
+      image.reset(new UncompressedFileInterface(1));
 
          // try to figure out the directory of the image.
          // if none is in the cue sheet,
@@ -96,7 +95,10 @@ FileInterface* FileInterfaceFactory(const std::string& filename,
          pos = filename.rfind('/');
          if (pos == std::string::npos)
             pos = filename.rfind('\\');
-         image->openFile(std::string(filename).erase(pos + 1) + cp.getCDName(), type);
+         if (pos == std::string::npos)
+            image->openFile(cp.getCDName(), type);
+         else
+            image->openFile(std::string(filename).erase(pos + 1) + cp.getCDName(), type);
       }
       else
       {
@@ -113,13 +115,12 @@ FileInterface* FileInterfaceFactory(const std::string& filename,
             "If this is a binary image, rename it with a \".bin\" extension.");
       }
 
-      extension = filename.substr(filename.find_last_of('.'));
-      image = new UncompressedFileInterface(1);
+      image.reset(new UncompressedFileInterface(1));
       image->openFile(filename, type);
    }
 
    if (image)
-      return image;
+      return image.release();
    else
    {
       Exception e(string("Error opening file: ") + filename);
@@ -145,7 +146,11 @@ void FileInterface::openFile(const std::string& str, int type)
 {
   fileBrowser_file tempFile;
   memset(&tempFile, 0, sizeof(fileBrowser_file));
-  strcpy(&tempFile.name[0], str.c_str());
+  if (str.size() >= sizeof(tempFile.name)) {
+    Exception e(std::string("File name too long: ") + str + "\r\n");
+    THROW(e);
+  }
+  strncpy(&tempFile.name[0], str.c_str(), sizeof(tempFile.name) - 1);
 
 	if(isoFile_open(&tempFile) == FILE_BROWSER_ERROR_NO_FILE) {
     Exception e(std::string("Cannot open file: ") + str + "\r\n");
@@ -153,6 +158,7 @@ void FileInterface::openFile(const std::string& str, int type)
   }
   
   if(type==FILE_BROWSER_ISO_FILE_PTR) {
+    isoFile_deinit(&isoFile); // drop the handle of the previous image
     memcpy(&isoFile, &tempFile, sizeof(fileBrowser_file));
     isoFile.attr = type;
     filePtr = &isoFile;
@@ -162,6 +168,10 @@ void FileInterface::openFile(const std::string& str, int type)
     memcpy(&cddaFile, &tempFile, sizeof(fileBrowser_file));
     cddaFile.attr = type;
     filePtr = &cddaFile;
+  }
+  else {
+    Exception e(std::string("Unknown file type for: ") + str + "\r\n");
+    THROW(e);
   }
   
   isoFile_seekFile(filePtr,0,FILE_BROWSER_SEEK_SET);
@@ -175,11 +185,23 @@ void FileInterface::openFile(const std::string& str, int type)
 void UncompressedFileInterface::seekUnbuffered(const CDTime& cdt)
    throw(std::exception, Exception)
 {
-   CDTime seekTime(cdt - CDTime(0,2,0));
-   isoFile_seekFile(filePtr,seekTime.getAbsoluteByte(),FILE_BROWSER_SEEK_SET);
-   isoFile_readFile(filePtr,(char*)fileBuffer,bufferFrames * bytesPerFrame);
+   const unsigned long want = bufferFrames * bytesPerFrame;
    bufferPointer = fileBuffer;
    bufferPos = cdt;
+      // the image starts at 00:02:00; there is no data before that
+   if (cdt < CDTime(0,2,0))
+   {
+      memset(fileBuffer, 0, bytesPerFrame);
+      bufferEnd = cdt + CDTime(1, CDTime::abFrame);
+      return;
+   }
+   CDTime seekTime(cdt - CDTime(0,2,0));
+   isoFile_seekFile(filePtr,seekTime.getAbsoluteByte(),FILE_BROWSER_SEEK_SET);
+   int got = isoFile_readFile(filePtr,(char*)fileBuffer,want);
+   if (got < 0) got = 0;
+      // zero what couldn't be read instead of keeping stale data
+   if ((unsigned long)got < want)
+      memset(fileBuffer + got, 0, want - got);
    bufferEnd = cdt + CDTime(bufferFrames, CDTime::abFrame);
 }
 

@@ -42,8 +42,7 @@ public:
          d = (*itr).second.first;
             // splice will move the item in the LRUList to the front and
             // keep the iterator valid
-         order.splice(order.begin(), order, 
-            (*itr).second.second, (*itr).second.second); 
+         order.splice(order.begin(), order, (*itr).second.second);
          return true;
       }
       else
@@ -55,8 +54,16 @@ public:
       // insert this as the LRU data
    void insert(const CDTime& time, const Data& d)
    {
+         // already cached: update it and make it the most recent
+      typename CacheMap::iterator itr = cache.find(time);
+      if (itr != cache.end())
+      {
+         (*itr).second.first = d;
+         order.splice(order.begin(), order, (*itr).second.second);
+         return;
+      }
          // are we full?  push out the oldest data
-      while (cache.size() >= maxSize)
+      while (!order.empty() && cache.size() >= maxSize)
          popOne();
 
       order.push_front(time);
@@ -69,7 +76,9 @@ private:
    {
       CDTime toast = order.back();
       order.pop_back();
-      cache.erase(cache.find(toast));
+      typename CacheMap::iterator itr = cache.find(toast);
+      if (itr != cache.end())
+         cache.erase(itr);
    }
 
    // maxSizeimum size of the cache

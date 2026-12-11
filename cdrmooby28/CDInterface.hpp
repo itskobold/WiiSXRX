@@ -69,32 +69,34 @@ public:
 		// seeks the data pointer to time
    inline void moveDataPointer(const CDTime& time) throw(Exception)
    {
+      if (!image || !scd) { Exception e("No disc image open"); THROW(e); }
       image->seek(time); 
       scd->seek(time);
    }
 		// returns the pointer to the data buffer
    inline unsigned char* readDataPointer() const 
-      {return image->getBuffer();}
+      {return image ? image->getBuffer() : NULL;}
 		// returns the pointer to the subchannel data
 	inline unsigned char* readSubchannelPointer() const
-      {return scd->get();}
+      {return scd ? scd->get() : NULL;}
 		// returns the CD length
    inline CDTime getCDLength() {return image->getCDLength();}
 
 		// starts CDDA playing at time
-   inline int playTrack(const CDTime& time) {return cdda->play(time);}
+   inline int playTrack(const CDTime& time) {return cdda ? cdda->play(time) : -1;}
 		// stops CDDA playing
-   inline int stopTrack() {return cdda->stop();}
+   inline int stopTrack() {return cdda ? cdda->stop() : -1;}
       // returns the time of the sector that's currently being read
    inline CDTime readTime(void) 
    {
-      if (cdda->isPlaying())
+      if (cdda && cdda->isPlaying())
          return cdda->playTime();
-      else
+      else if (image)
          return image->getSeekTime();
+      return CDTime();
    }
       // returns whether or not the CDDA is playing
-   inline bool isPlaying (void) {return cdda->isPlaying();}
+   inline bool isPlaying (void) {return cdda && cdda->isPlaying();}
 
 private:
 		// a vector of track info that stores the start, end, and length of each track
@@ -117,18 +119,27 @@ inline void CDInterface::open(const std::string& str)
    image = FileInterfaceFactory(str, extension, FILE_BROWSER_ISO_FILE_PTR);
 
    std::string fileroot = str;
-   fileroot.erase(fileroot.rfind(extension));
+   std::string::size_type ext = fileroot.rfind(extension);
+   if (!extension.empty() && ext != std::string::npos)
+      fileroot.erase(ext);
 
    TrackParser* tp = TrackParserFactory(fileroot, image);
-   tp->parse();
-   tp->postProcess(image->getCDLength());
-   trackList = tp->getTrackList();
+   CDTime pregap;
+   try {
+      tp->parse();
+      tp->postProcess(image->getCDLength());
+      trackList = tp->getTrackList();
+      pregap = tp->getPregapLength();
+   } catch(...) {
+      delete tp;
+      throw;
+   }
    delete tp;
 
 		// if there is more than one track, initalize the CDDA data
    if (trackList.size() > 2)
    {
-      cdda = new PlayCDDAData(trackList, tp->getPregapLength());
+      cdda = new PlayCDDAData(trackList, pregap);
       cdda->openFile(str, FILE_BROWSER_CDDA_FILE_PTR);
    }
    else
@@ -141,7 +152,7 @@ inline void CDInterface::open(const std::string& str)
 
    if (trackList.size() > 2)
    {
-      image->setPregap(tp->getPregapLength(), trackList[2].trackStart);
+      image->setPregap(pregap, trackList[2].trackStart);
    }
 
 }

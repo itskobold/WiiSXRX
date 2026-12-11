@@ -57,6 +57,12 @@ char *Mcd2Data = (char*)MCD2_LO;
 char Mcd1Data[MCD_SIZE], Mcd2Data[MCD_SIZE];
 #endif
 
+/* Memory card sector currently addressed, -1 if outside of the card */
+static int mcdSector() {
+	unsigned int sector = adrL | (adrH << 8);
+	return (sector < MCD_SIZE / 128) ? (int)sector : -1;
+}
+
 // clk cycle byte
 // 4us * 8bits = ((PSXCLK / 1000000) * 32) / BIAS; (linuzappz)
 #define SIO_INT() { \
@@ -72,19 +78,19 @@ unsigned char sioRead8() {
 
 	if ((StatReg & RX_RDY)/* && (CtrlReg & RX_PERM)*/) {
 //		StatReg &= ~RX_OVERRUN;
-		ret = buf[parp];
-		if (parp == bufcount) {
+		ret = (parp < sizeof(buf)) ? buf[parp] : 0;
+		if (parp >= bufcount) {
 			StatReg &= ~RX_RDY;		// Receive is not Ready now
 			if (mcdst == 5) {
 				mcdst = 0;
-				if (rdwr == 2) {
+				if (rdwr == 2 && mcdSector() >= 0) {
 					switch (CtrlReg&0x2002) {
 						case 0x0002:
-							memcpy(Mcd1Data + (adrL | (adrH << 8)) * 128, &buf[1], 128);
+							memcpy(Mcd1Data + mcdSector() * 128, &buf[1], 128);
 							mcd1Written = 1;
 							break;
 						case 0x2002:
-							memcpy(Mcd2Data + (adrL | (adrH << 8)) * 128, &buf[1], 128);
+							memcpy(Mcd2Data + mcdSector() * 128, &buf[1], 128);
 							mcd2Written = 1;
 							break;
 					}
@@ -150,7 +156,7 @@ void sioWrite8(unsigned char value) {
 			else padst = 0;
 			return;
 		case 2:
-			parp++;
+			if (parp < sizeof(buf) - 1) parp++;
 /*			if (buf[1] == 0x45) {
 				buf[parp] = 0;
 				SIO_INT();
@@ -163,7 +169,7 @@ void sioWrite8(unsigned char value) {
 				}
 			}
 
-			if (parp == bufcount) { padst = 0; return; }
+			if (parp >= bufcount) { padst = 0; return; }
 			SIO_INT();
 			return;
 	}
@@ -171,7 +177,7 @@ void sioWrite8(unsigned char value) {
 	switch (mcdst) {
 		case 1:
 			SIO_INT();
-			if (rdwr) { parp++; return; }
+			if (rdwr) { if (parp < sizeof(buf) - 1) parp++; return; }
 			parp = 1;
 			switch (value) {
 				case 0x52: rdwr = 1; break;
@@ -204,14 +210,16 @@ void sioWrite8(unsigned char value) {
 					buf[1] = 0x5d;
 					buf[2] = adrH;
 					buf[3] = adrL;
+					if (mcdSector() < 0) {
+						// invalid sector: no data, "bad sector" end status
+						memset(&buf[4], 0, 128);
+					} else
 					switch (CtrlReg&0x2002) {
 						case 0x0002:
-							memcpy(&buf[4], Mcd1Data + (adrL | (adrH << 8)) * 128, 128);
-							mcd1Written = 1;
+							memcpy(&buf[4], Mcd1Data + mcdSector() * 128, 128);
 							break;
 						case 0x2002:
-							memcpy(&buf[4], Mcd2Data + (adrL | (adrH << 8)) * 128, 128);
-							mcd2Written = 1;
+							memcpy(&buf[4], Mcd2Data + mcdSector() * 128, 128);
 							break;
 					}
 					{
@@ -221,7 +229,7 @@ void sioWrite8(unsigned char value) {
 						xor^=buf[i];
 					buf[132] = xor;
 					}
-					buf[133] = 0x47;
+					buf[133] = (mcdSector() < 0) ? 0xff : 0x47;
 					bufcount = 133;
 					break;
 				case 2: // write
@@ -236,7 +244,7 @@ void sioWrite8(unsigned char value) {
 			mcdst = 5;
 			return;
 		case 5:	
-			parp++;
+			if (parp < sizeof(buf) - 1) parp++;
 			if (rdwr == 2) {
 				if (parp < 128) buf[parp+1] = value;
 			}
@@ -505,6 +513,7 @@ void GetMcdBlockInfo(int mcd, int block, McdBlock *Info) {
 
 	if (mcd == 1) data = Mcd1Data;
 	if (mcd == 2) data = Mcd2Data;
+	if (data == NULL || block < 0 || block >= 16) return;
 
 	ptr = data + block * 8192 + 2;
 
@@ -513,9 +522,9 @@ void GetMcdBlockInfo(int mcd, int block, McdBlock *Info) {
 	ptr+= 2;
 
 	i=0;
-	memcpy(Info->sTitle, ptr, 48*2);
+	memcpy(Info->sTitle, ptr, 32*2); // 64 bytes of Shift-JIS title
 
-	for (i=0; i < 48; i++) {
+	for (i=0; i < 32; i++) {
 		unsigned short c = *(ptr) << 8;
 		c|= *(ptr+1);
 		if (!c) break;
@@ -544,7 +553,8 @@ void GetMcdBlockInfo(int mcd, int block, McdBlock *Info) {
 	ptr = data + block * 8192 + 0x60; // icon palete data
 
 	for (i=0; i<16; i++) {
-		clut[i] = *((unsigned short*)ptr);
+		// little endian on the card
+		clut[i] = (unsigned char)ptr[0] | ((unsigned char)ptr[1] << 8);
 		ptr+=2;
 	}
 
@@ -569,24 +579,41 @@ void GetMcdBlockInfo(int mcd, int block, McdBlock *Info) {
 	Info->ID[12] = 0;
 	ptr+= 12;
 	strncpy(Info->Name, ptr, 16);
+	Info->Name[15] = 0;
 }
 
 int sioFreeze(gzFile f, int Mode) {
 	char Unused[4096];
 
+	/* The savestate format stores each of these registers in a 4-byte slot
+	 * whose first bytes hold the value: keep that layout, but go through
+	 * 32-bit temporaries so that nothing next to the 1/2-byte globals is
+	 * overwritten on load. */
+	u32 sStat = (u32)StatReg << 16, sMode = (u32)ModeReg << 16;
+	u32 sCtrl = (u32)CtrlReg << 16, sBaud = (u32)BaudReg << 16;
+	u32 sAdrH = (u32)adrH << 24, sAdrL = (u32)adrL << 24;
+
 	gzfreezel(buf);
-	gzfreezel(&StatReg);
-	gzfreezel(&ModeReg);
-	gzfreezel(&CtrlReg);
-	gzfreezel(&BaudReg);
-	gzfreezel(&bufcount);
-	gzfreezel(&parp);
-	gzfreezel(&mcdst);
-	gzfreezel(&rdwr);
-	gzfreezel(&adrH);
-	gzfreezel(&adrL);
-	gzfreezel(&padst);
+	gzfreeze(&sStat, 4);
+	gzfreeze(&sMode, 4);
+	gzfreeze(&sCtrl, 4);
+	gzfreeze(&sBaud, 4);
+	gzfreeze(&bufcount, sizeof(bufcount));
+	gzfreeze(&parp, sizeof(parp));
+	gzfreeze(&mcdst, sizeof(mcdst));
+	gzfreeze(&rdwr, sizeof(rdwr));
+	gzfreeze(&sAdrH, 4);
+	gzfreeze(&sAdrL, 4);
+	gzfreeze(&padst, sizeof(padst));
 	gzfreezel(Unused);
+
+	if (Mode == 0) {
+		StatReg = sStat >> 16; ModeReg = sMode >> 16;
+		CtrlReg = sCtrl >> 16; BaudReg = sBaud >> 16;
+		adrH = sAdrH >> 24; adrL = sAdrL >> 24;
+		if (parp >= sizeof(buf)) parp = sizeof(buf) - 1;
+		if (bufcount >= sizeof(buf)) bufcount = sizeof(buf) - 1;
+	}
 
 	return 0;
 }

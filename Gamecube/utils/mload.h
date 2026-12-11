@@ -18,6 +18,8 @@
 #ifndef __MLOAD_H__
 #define __MLOAD_H__
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif

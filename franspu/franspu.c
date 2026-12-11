@@ -5,13 +5,14 @@
 #include "../decode_xa.h"
 #include "../Gamecube/DEBUG.h"
 
-extern void SoundFeedStreamData(unsigned char* pSound,long lBytes);
+extern int SoundFeedStreamData(unsigned char* pSound,long lBytes);
 extern void InitADSR(void);
 extern void SetupSound(void);
 extern void RemoveSound(void);
 
-// Actual SPU Buffer
-#define NUM_SPU_BUFFERS 4
+// Actual SPU Buffer: one more than the output ring can hold, so the
+// buffer being mixed is never one that is queued or playing
+#define NUM_SPU_BUFFERS 5
 unsigned char spuBuffer[NUM_SPU_BUFFERS][7200] __attribute__((aligned(32)));
 unsigned int  whichBuffer = 0;
 
@@ -64,7 +65,7 @@ unsigned long   dwNoiseVal=1;                          // global noise generator
 unsigned short  spuCtrl=0;                             // some vars to store psx reg infos
 unsigned short  spuStat=0;
 unsigned short  spuIrq=0;             
-unsigned long   spuAddr=0xffffffff;                    // address into spu mem
+unsigned long   spuAddr=0;                             // address into spu mem
 int             bEndThread=0;                          // thread handlers
 int             bSpuInit=0;
 int             bSPUIsOpen=0;
@@ -108,10 +109,9 @@ void FModChangeFrequency(SPUCHAN * pChannel,int ns)
 	NP=((32768L+iFMod[ns])*NP)/32768L;
 	if(NP>0x3fff) NP=0x3fff;
 	if(NP<0x1)    NP=0x1;
-	NP=(44100L*NP)/(4096L);                               // calc frequency
-	pChannel->iActFreq=NP;
-	pChannel->iUsedFreq=NP;
-	pChannel->sinc=(((NP/10)<<16)/4410);
+	// only the step changes: the channel's own pitch (iActFreq/iUsedFreq)
+	// stays, so it comes back once the modulation stops
+	pChannel->sinc=NP<<4;
 	if(!pChannel->sinc) pChannel->sinc=1;
 	iFMod[ns]=0;
 }                    
@@ -164,9 +164,11 @@ void SPU_async_1ms(SPUCHAN * pChannel,int *SSumL, int *SSumR, int *iFMod)
 	unsigned char * start;
 	int predict_nr,shift_factor,flags,s;
 	const int f[5][2] = {{0,0},{60,0},{115,-52},{98,-55},{122,-60}};
+	unsigned char blk[16];
 	
 	memset(SSumL,0,NSSIZE*sizeof(int));
 	memset(SSumR,0,NSSIZE*sizeof(int));
+	memset(iFMod,0,NSSIZE*sizeof(int));             // no stale modulation from the last ms
 	
 	// main channel loop
 	for(ch=0;ch<MAXCHAN;ch++,pChannel++)              	// loop em all... we will collect 1 ms of sound of each playing channel
@@ -179,7 +181,7 @@ void SPU_async_1ms(SPUCHAN * pChannel,int *SSumL, int *SSumR, int *iFMod)
 		ns=0;
 		while(ns<NSSIZE)                                // loop until 1 ms of data is reached
 		{
-			if(pChannel->bFMod==1 && iFMod[ns])     // fmod freq channel
+			if(pChannel->bFMod==1)                  // fmod freq channel (also when the modulator is 0)
 				FModChangeFrequency(pChannel,ns);
 			while(pChannel->spos>=0x10000L)
 			{
@@ -196,23 +198,39 @@ void SPU_async_1ms(SPUCHAN * pChannel,int *SSumL, int *SSumR, int *iFMod)
 					pChannel->iSBPos=0;
 					s_1=pChannel->s_1;
 					s_2=pChannel->s_2;
-					predict_nr=(int)*start;start++;
+					{
+						// fetch the 16 byte block, wrapping inside the
+						// 512 KB of SPU RAM
+						unsigned long off = ((unsigned long)start - (unsigned long)spuMemC) & 0x7ffff;
+						unsigned int j;
+						if (off <= 0x80000 - 16)
+							memcpy(blk, spuMemC + off, 16);
+						else
+							for (j = 0; j < 16; j++) blk[j] = spuMemC[(off + j) & 0x7ffff];
+						start = spuMemC + off + 16;  // just after the block
+					}
+					predict_nr=(int)blk[0];
 					shift_factor=predict_nr&0xf;
 					predict_nr >>= 4;
-					flags=(int)*start;start++;
+					if (predict_nr > 4) predict_nr = 0;      // only 5 filters exist
+					if (shift_factor > 12) shift_factor = 9; // reserved shift values
+					flags=(int)blk[1];
 					
-					for (i=0;i<28;start++)      
+					for (i=0;i<28;)      
 					{
-						s=((((int)*start)&0xf)<<12);
+						int b = blk[2 + (i >> 1)];
+						s=((b&0xf)<<12);
 						if(s&0x8000) s|=0xffff0000;
 						fa=(s >> shift_factor);
 						fa=fa + ((s_1 * f[predict_nr][0])>>6) + ((s_2 * f[predict_nr][1])>>6);
+						if(fa>32767) fa=32767; else if(fa<-32768) fa=-32768;
 						s_2=s_1;s_1=fa;
-						s=((((int)*start) & 0xf0) << 8);
+						s=((b & 0xf0) << 8);
 						pChannel->SB[i++]=fa;
 						if(s&0x8000) s|=0xffff0000;
 						fa=(s>>shift_factor);              
 						fa=fa + ((s_1 * f[predict_nr][0])>>6) + ((s_2 * f[predict_nr][1])>>6);
+						if(fa>32767) fa=32767; else if(fa<-32768) fa=-32768;
 						s_2=s_1;s_1=fa;
 						pChannel->SB[i++]=fa;
 					}     
@@ -227,6 +245,7 @@ void SPU_async_1ms(SPUCHAN * pChannel,int *SSumL, int *SSumR, int *iFMod)
 												pSpuIrq <= pChannel->pLoop)))
 						{
 							pChannel->iIrqDone=1;                 // -> debug flag
+							spuStat|=0x40;                        // IRQ9 flag
 							irqCallback();                        // -> call main emu
 							
 						}
@@ -238,7 +257,9 @@ void SPU_async_1ms(SPUCHAN * pChannel,int *SSumL, int *SSumR, int *iFMod)
 					if(flags&1)                               	// 1: stop/loop
 					{
 						// We play this block out first...
-						if(flags!=3 || pChannel->pLoop==NULL)   // PETE: if we don't check exactly for 3, loop hang ups will happen (DQ4, for example)
+						// bit 1 (repeat) decides between looping and stopping;
+						// bit 2 (loop start) may be set too (single block loop)
+						if((flags&3)!=3 || pChannel->pLoop==NULL)
 							start = (unsigned char*)-1;	// and checking if pLoop is set avoids crashes, yeah
 						else
 							start = pChannel->pLoop;
@@ -325,12 +346,17 @@ void FRAN_SPU_async(unsigned long cycle)
 		iSpuAsyncWait=0;
 	}
 	int i;
-	int t=(cycle?32:40); /* cycle 1=NTSC 16 ms, 0=PAL 20 ms; do two frames */for (i=0;i<t;i++)
+	/* called every two frames: NTSC 2 x 16 ms, PAL 2 x 20 ms */
+	int t=(Config.PsxType ? 40 : 32);
+	if (!pSpuBuffer) return;
+	for (i=0;i<t;i++)
 		SPU_async_1ms(s_chan,SSumL,SSumR,iFMod); // Calculates 1 ms of sound
-	SoundFeedStreamData((unsigned char*)pSpuBuffer,
-			((unsigned char *)pS)-((unsigned char *)pSpuBuffer));
-	pSpuBuffer = spuBuffer[whichBuffer =
-			((whichBuffer + 1) % NUM_SPU_BUFFERS)];
+	// only move on to the next mixing buffer if this one was queued: a
+	// queued buffer must not be overwritten while it is being played
+	if (SoundFeedStreamData((unsigned char*)pSpuBuffer,
+			((unsigned char *)pS)-((unsigned char *)pSpuBuffer)))
+		pSpuBuffer = spuBuffer[whichBuffer =
+				((whichBuffer + 1) % NUM_SPU_BUFFERS)];
 	pS=(short *)pSpuBuffer;
 }
 
@@ -358,7 +384,7 @@ s32 FRAN_SPU_open(void)
 	if(bSPUIsOpen) return 0;                              // security for some stupid main emus
 	iUseXA=1;
 	spuIrq=0;                       
-	spuAddr=0xffffffff;
+	spuAddr=0;
 	bEndThread=0;
 	spuMemC=(unsigned char *)spuMem;      
 	pMixIrq=0;
@@ -371,12 +397,17 @@ s32 FRAN_SPU_open(void)
 	//Setup streams
 	pSpuBuffer = spuBuffer[whichBuffer];            // alloc mixing buffer
 	XAStart = (unsigned long *)memalign(32,44100*4);           // alloc xa buffer
+	if (XAStart == NULL) {
+		RemoveSound();
+		return -1;
+	}
+	XARepeat = 0;
 	XAPlay  = XAStart;
 	XAFeed  = XAStart;
 	XAEnd   = XAStart + 44100;
 	for(i=0;i<MAXCHAN;i++)                                // loop sound channels
 	{
-		s_chan[i].ADSRX.SustainLevel = 0xf<<27;       // -> init sustain
+		s_chan[i].ADSRX.SustainLevel = 0x7fffffff;    // -> init sustain (level 15: full)
 		s_chan[i].iIrqDone=0;
 		s_chan[i].pLoop=spuMemC;
 		s_chan[i].pStart=spuMemC;
@@ -405,6 +436,9 @@ long FRAN_SPU_close(void)
 	pSpuBuffer=NULL;
 	free(XAStart);                                        // free XA buffer
 	XAStart=0;
+	XAPlay=XAFeed=XAEnd=0;
+	XARepeat=0;
+	xapGlobal=0;
 	
 	return PSE_SPU_ERR_SUCCESS;
 }
@@ -415,6 +449,27 @@ long FRAN_SPU_shutdown(void)
 	return PSE_SPU_ERR_SUCCESS;
 }
 
+/* SPU RAM pointers are saved as offsets. (unsigned char*)-1 is the
+   "stop" sign and NULL is kept apart from offset 0. */
+#define FREEZE_PTR_NULL 0xfffffffeUL
+#define FREEZE_PTR_STOP 0xffffffffUL
+
+static unsigned char *freezePtrSave(unsigned char *p)
+{
+	if (p == NULL) return (unsigned char *)FREEZE_PTR_NULL;
+	if (p == (unsigned char *)-1) return (unsigned char *)FREEZE_PTR_STOP;
+	return (unsigned char *)(((unsigned long)p - (unsigned long)spuMemC) & 0x7ffff);
+}
+
+static unsigned char *freezePtrLoad(unsigned char *v, unsigned char *invalid)
+{
+	unsigned long o = (unsigned long)v;
+	if (o == FREEZE_PTR_NULL) return NULL;
+	if (o == FREEZE_PTR_STOP) return (unsigned char *)-1;
+	if (o >= 0x80000) return invalid; // garbage, or an old savestate's "stop" sign
+	return spuMemC + o;
+}
+
 void LoadStateV5(SPUFreeze_t * pF)
 {
   int i;SPUOSSFreeze_t * pFO;
@@ -422,7 +477,7 @@ void LoadStateV5(SPUFreeze_t * pF)
   pFO=(SPUOSSFreeze_t *)(pF+1);
   
   spuIrq   = pFO->spuIrq;
-  if(pFO->pSpuIrq)  {
+  if(pFO->pSpuIrq && pFO->pSpuIrq < 0x80000)  {
     pSpuIrq  = pFO->pSpuIrq+spuMemC;
   }  
   else {
@@ -432,10 +487,12 @@ void LoadStateV5(SPUFreeze_t * pF)
   for(i=0;i<MAXCHAN;i++) {
     memcpy((void *)&s_chan[i],(void *)&pFO->s_chan[i],sizeof(SPUCHAN));
     
-    s_chan[i].pStart+=(unsigned long)spuMemC;
-    s_chan[i].pCurr+=(unsigned long)spuMemC;
-    s_chan[i].pLoop+=(unsigned long)spuMemC;
+    s_chan[i].pStart=freezePtrLoad(s_chan[i].pStart, spuMemC);
+    s_chan[i].pCurr=freezePtrLoad(s_chan[i].pCurr, (unsigned char *)-1);
+    s_chan[i].pLoop=freezePtrLoad(s_chan[i].pLoop, spuMemC);
     s_chan[i].iIrqDone=0;
+    // keep the mixer's indexes inside their arrays
+    if (s_chan[i].iSBPos < 0 || s_chan[i].iSBPos > 28) s_chan[i].iSBPos = 28;
   }
 }
 
@@ -452,7 +509,7 @@ void LoadStateUnknown(SPUFreeze_t * pF)
     s_chan[i].ADSR.lVolume=0;
     s_chan[i].pLoop=spuMemC;
     s_chan[i].pStart=spuMemC;
-    s_chan[i].pLoop=spuMemC;
+    s_chan[i].pCurr=spuMemC;
     s_chan[i].iIrqDone=0;
   }
 
@@ -501,20 +558,14 @@ long FRAN_SPU_freeze(unsigned long ulFreezeMode,SPUFreeze_t * pF)
     pFO->spuIrq=spuIrq;
    
     if(pSpuIrq) {
-      pFO->pSpuIrq  = (unsigned long)pSpuIrq-(unsigned long)spuMemC;
+      pFO->pSpuIrq  = ((unsigned long)pSpuIrq-(unsigned long)spuMemC) & 0x7ffff;
     }
 
     for(i=0;i<MAXCHAN;i++) {
       memcpy((void *)&pFO->s_chan[i],(void *)&s_chan[i],sizeof(SPUCHAN));
-      if(pFO->s_chan[i].pStart) {
-        pFO->s_chan[i].pStart-=(unsigned long)spuMemC;
-      }
-      if(pFO->s_chan[i].pCurr) {
-        pFO->s_chan[i].pCurr-=(unsigned long)spuMemC;
-      }
-      if(pFO->s_chan[i].pLoop) {
-        pFO->s_chan[i].pLoop-=(unsigned long)spuMemC;
-      }
+      pFO->s_chan[i].pStart=freezePtrSave(s_chan[i].pStart);
+      pFO->s_chan[i].pCurr=freezePtrSave(s_chan[i].pCurr);
+      pFO->s_chan[i].pLoop=freezePtrSave(s_chan[i].pLoop);
     }
 
    return 1;
@@ -528,7 +579,13 @@ long FRAN_SPU_freeze(unsigned long ulFreezeMode,SPUFreeze_t * pF)
   //memcpy(spuMem,pF->cSPURam,0x80000);                   // get ram (done in Misc.c)
   memcpy(regArea,pF->cSPUPort,0x200);
 
-  if(pF->xaS.nsamples<=4032) {                           // start xa again
+  // drop the XA audio of the running game
+  if (XAStart) {
+    XAPlay = XAFeed = XAStart;
+  }
+  XARepeat = 0;
+
+  if(pF->xaS.nsamples > 0 && pF->xaS.nsamples<=4032) {   // start xa again
     FRAN_SPU_playADPCMchannel(&pF->xaS);
   }
 
@@ -559,10 +616,13 @@ long FRAN_SPU_freeze(unsigned long ulFreezeMode,SPUFreeze_t * pF)
     s_chan[i].SB[28]=0;
   }
 
- // repair LDChen's ADSR changes
+  // the transfer address lives in a register
+  FRAN_SPU_writeRegister(H_SPUaddr,regArea[(H_SPUaddr-0xc00)>>1]);
+
+ // repair LDChen's ADSR changes (ADSR1/ADSR2 of each voice)
   for(i=0;i<24;i++) {
-    FRAN_SPU_writeRegister(0x1f801c00+(i<<4)+0xc8,regArea[(i<<3)+0x64]);
-    FRAN_SPU_writeRegister(0x1f801c00+(i<<4)+0xca,regArea[(i<<3)+0x65]);
+    FRAN_SPU_writeRegister(0x1f801c00+(i<<4)+0x08,regArea[(i<<3)+0x04]);
+    FRAN_SPU_writeRegister(0x1f801c00+(i<<4)+0x0a,regArea[(i<<3)+0x05]);
   }
 
   return 1;

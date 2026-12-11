@@ -204,7 +204,7 @@ void Func_Credits()
 	menu::MessageBox::getInstance().setMessage(CreditsInfo);
 }
 
-extern char shutdown;
+extern volatile char shutdown;
 
 void Func_ExitToLoader()
 {
@@ -311,14 +311,20 @@ void Func_PlayGame()
     			saveFile_deinit    = fileBrowser_CARD_deinit;
     			break;
     	}
-      // Try saving everything
-    	int amountSaves = mcd1Written + mcd2Written;
-    	int result = 0;
+      // Save each card that changed; a card's changes count as saved
+      // only once its own write succeeded
+    	bool ok = true;
       saveFile_init(saveFile_dir);
-      result += SaveMcd(1,saveFile_dir);
-      result += SaveMcd(2,saveFile_dir);
+      if (mcd1Written) {
+        if (SaveMcd(1,saveFile_dir)) mcd1Written = 0;
+        else ok = false;
+      }
+      if (mcd2Written) {
+        if (SaveMcd(2,saveFile_dir)) mcd2Written = 0;
+        else ok = false;
+      }
       saveFile_deinit(saveFile_dir);
-    	if (result>=amountSaves) {  //saved all of them ok	
+    	if (ok) {  //saved all of them ok	
     		switch (nativeSaveDevice)
     		{
     			case NATIVESAVEDEVICE_SD:
@@ -334,7 +340,6 @@ void Func_PlayGame()
     				menu::MessageBox::getInstance().fadeMessage("Automatically saved to memcard in Slot B");
     				break;
     		}
-    		mcd1Written = mcd2Written = 0;  //nothing new written since save
   		}
   	  else		{
   	    menu::MessageBox::getInstance().setMessage("Failed to save game"); //one or more failed to save

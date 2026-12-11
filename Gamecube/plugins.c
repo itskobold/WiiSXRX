@@ -23,13 +23,21 @@
 #define EXT
 #include "../psxcommon.h"
 #include "GamecubePlugins.h"
-#define CheckErr(func) \
+#define CheckErr(func) do { \
     err = SysLibError(); \
-    if (err != NULL) { SysPrintf("Error loading %s: %s\n", func, err); return -1; }
+    if (err != NULL) { SysPrintf("Error loading %s: %s\n", func, err); return -1; } \
+} while (0)
 
-#define LoadSym(dest, src, name, checkerr) \
-    dest = (src) SysLoadSym(drv, name); if (checkerr == 1) CheckErr(name); \
-    if (checkerr == 2) { err = SysLibError(); if (err != NULL) errval = 1; }
+/* checkerr 1: the symbol is required, fail if the plugin doesn't have it
+ * checkerr 2: optional, but note an error in errval */
+#define LoadSym(dest, src, name, checkerr) do { \
+    dest = (src) SysLoadSym(drv, name); \
+    if (checkerr == 1) { \
+        CheckErr(name); \
+        if (dest == NULL) { SysPrintf("Error loading %s: missing\n", name); return -1; } \
+    } \
+    if (checkerr == 2) { err = SysLibError(); if (err != NULL) errval = 1; } \
+} while (0)
 
 static const char *err;
 static int errval;

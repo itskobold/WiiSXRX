@@ -82,182 +82,97 @@ void ADPCM_InitDecode(ADPCM_Decode_t *decp) {
 #define IK1(fid)	(-K1[fid])
 #endif
 
-static __inline void ADPCM_DecodeBlock16( ADPCM_Decode_t *decp, u8 filter_range, const void *vblockp, short *destp, int inc ) {
+/* Decodes one 28-sample sound unit. raw[] holds the samples already
+ * placed in the top bits of a 16-bit word (4-bit: nibble << 12,
+ * 8-bit: byte << 8). */
+static __inline void ADPCM_DecodeUnit( ADPCM_Decode_t *decp, u8 filter_range, const s16 *raw, short *destp, int inc ) {
 	int i;
 	int range, filterid;
 	s32 fy0, fy1;
-	const u16 *blockp;
 
-	blockp = (const unsigned short *)vblockp;
-	filterid = (filter_range >>  4) & 0x0f;
+	filterid = (filter_range >>  4) & 0x03; // only 4 filters exist
 	range    = (filter_range >>  0) & 0x0f;
+	if (range > 12) range = 9;              // reserved shift values
 
 	fy0 = decp->y0;
 	fy1 = decp->y1;
 
-	for (i = BLKSIZ/4; i; --i) {
-		s32 y;
-		s32 x0, x1, x2, x3;
+	for (i = 0; i < BLKSIZ; i++) {
+		s32 x = ((s32)raw[i] >> range) * (1 << SH);
 
-		y = *blockp++;
-		x3 = (short)( y        & 0xf000) >> range; x3 <<= SH;
-		x2 = (short)((y <<  4) & 0xf000) >> range; x2 <<= SH;
-		x1 = (short)((y <<  8) & 0xf000) >> range; x1 <<= SH;
-		x0 = (short)((y << 12) & 0xf000) >> range; x0 <<= SH;
-
-		x0 -= (IK0(filterid) * fy0 + (IK1(filterid) * fy1)) >> SHC; fy1 = fy0; fy0 = x0;
-		x1 -= (IK0(filterid) * fy0 + (IK1(filterid) * fy1)) >> SHC; fy1 = fy0; fy0 = x1;
-		x2 -= (IK0(filterid) * fy0 + (IK1(filterid) * fy1)) >> SHC; fy1 = fy0; fy0 = x2;
-		x3 -= (IK0(filterid) * fy0 + (IK1(filterid) * fy1)) >> SHC; fy1 = fy0; fy0 = x3;
-
-		XACLAMP( x0, -32768<<SH, 32767<<SH ); *destp = x0 >> SH; destp += inc;
-		XACLAMP( x1, -32768<<SH, 32767<<SH ); *destp = x1 >> SH; destp += inc;
-		XACLAMP( x2, -32768<<SH, 32767<<SH ); *destp = x2 >> SH; destp += inc;
-		XACLAMP( x3, -32768<<SH, 32767<<SH ); *destp = x3 >> SH; destp += inc;
+		x -= (IK0(filterid) * fy0 + (IK1(filterid) * fy1)) >> SHC;
+		// the clamped value is what feeds the filter history
+		XACLAMP( x, -32768 * (1 << SH), 32767 * (1 << SH) );
+		fy1 = fy0; fy0 = x;
+		*destp = x >> SH; destp += inc;
 	}
 	decp->y0 = fy0;
 	decp->y1 = fy1;
 }
 
-static int headtable[4] = {0,2,8,10};
+/* 4-bit unit u (0..7): nibble (u & 1) of byte (u >> 1) of each 32-bit word */
+static __inline void ADPCM_DecodeUnit4( ADPCM_Decode_t *decp, u8 filter_range, const u8 *datap, int unit, short *destp, int inc ) {
+	s16 raw[BLKSIZ];
+	int k;
+	const u8 *p = datap + (unit >> 1);
+	int shift = (unit & 1) ? 4 : 0;
+
+	for (k = 0; k < BLKSIZ; k++, p += 4)
+		raw[k] = (s16)(u16)(((p[0] >> shift) & 0x0f) << 12);
+	ADPCM_DecodeUnit(decp, filter_range, raw, destp, inc);
+}
+
+/* 8-bit unit u (0..3): byte u of each 32-bit word */
+static __inline void ADPCM_DecodeUnit8( ADPCM_Decode_t *decp, u8 filter_range, const u8 *datap, int unit, short *destp, int inc ) {
+	s16 raw[BLKSIZ];
+	int k;
+	const u8 *p = datap + unit;
+
+	for (k = 0; k < BLKSIZ; k++, p += 4)
+		raw[k] = (s16)(u16)(p[0] << 8);
+	ADPCM_DecodeUnit(decp, filter_range, raw, destp, inc);
+}
 
 //===========================================
 static void xa_decode_data( xa_decode_t *xdp, unsigned char *srcp ) {
 	const u8    *sound_groupsp;
-	const u8    *sound_datap, *sound_datap2;
-	int         i, j, k, nbits;
-	u16			data[4096], *datap;
+	const u8    *sound_datap;
+	int         j, u;
 	short		*destp;
+	int         units = (xdp->nbits == 8) ? 4 : 8;
 
 	destp = xdp->pcm;
-	nbits = xdp->nbits == 4 ? 4 : 2;
 
-	if (xdp->stereo) { // stereo
-		if ((xdp->nbits == 8) && (xdp->freq == 37800)) { // level A
-			for (j=0; j < 18; j++) {
-				sound_groupsp = srcp + j * 128;		// sound groups header
-				sound_datap = sound_groupsp + 16;	// sound data just after the header
+	// 18 sound groups of 128 bytes: 16 bytes of unit parameters (unit u
+	// at byte 4 + u) and 28 words of sample data
+	for (j=0; j < 18; j++) {
+		sound_groupsp = srcp + j * 128;
+		sound_datap = sound_groupsp + 16;
 
-				for (i=0; i < nbits; i++) {
-    				datap = data;
-    				sound_datap2 = sound_datap + i;
+		for (u = 0; u < units; u += 2) {
+			u8 p0 = sound_groupsp[4 + u];
+			u8 p1 = sound_groupsp[4 + u + 1];
 
-					for (k=0; k < 14; k++, sound_datap2 += 8) {
-        	   				*(datap++) = (u16)sound_datap2[0] |
-        	               			     (u16)(sound_datap2[4] << 8);
-					}
-
-    				ADPCM_DecodeBlock16( &xdp->left,  sound_groupsp[headtable[i]+0], data,
-        	           				    destp+0, 2 );
-
-        			datap = data;
-        			sound_datap2 = sound_datap + i;
-        			for (k=0; k < 14; k++, sound_datap2 += 8) {
-           					*(datap++) = (u16)sound_datap2[0] |
-            	          			     (u16)(sound_datap2[4] << 8);
-					}
-					ADPCM_DecodeBlock16( &xdp->right,  sound_groupsp[headtable[i]+1], data,
-                           			    destp+1, 2 );
-
-	        		destp += 28*2;
+			if (xdp->stereo) {
+				// even units are left, odd units right
+				if (units == 4) {
+					ADPCM_DecodeUnit8( &xdp->left,  p0, sound_datap, u,     destp+0, 2 );
+					ADPCM_DecodeUnit8( &xdp->right, p1, sound_datap, u + 1, destp+1, 2 );
+				} else {
+					ADPCM_DecodeUnit4( &xdp->left,  p0, sound_datap, u,     destp+0, 2 );
+					ADPCM_DecodeUnit4( &xdp->right, p1, sound_datap, u + 1, destp+1, 2 );
 				}
-    		}
-		} else { // level B/C
-			for (j=0; j < 18; j++) {
-				sound_groupsp = srcp + j * 128;		// sound groups header
-				sound_datap = sound_groupsp + 16;	// sound data just after the header
-
-				for (i=0; i < nbits; i++) {
-	    			datap = data;
-	    			sound_datap2 = sound_datap + i;
-
-        			for (k=0; k < 7; k++, sound_datap2 += 16) {
-           					*(datap++) = (u16)(sound_datap2[ 0] & 0x0f) |
-                       				    ((u16)(sound_datap2[ 4] & 0x0f) <<  4) |
-                       				    ((u16)(sound_datap2[ 8] & 0x0f) <<  8) |
-                       				    ((u16)(sound_datap2[12] & 0x0f) << 12);
-					}
-	    			ADPCM_DecodeBlock16( &xdp->left,  sound_groupsp[headtable[i]+0], data,
-                   				    destp+0, 2 );
-
-	        		datap = data;
-	        		sound_datap2 = sound_datap + i;
-        			for (k=0; k < 7; k++, sound_datap2 += 16) {
-           					*(datap++) = (u16)(sound_datap2[ 0] >> 4) |
-                       	    			((u16)(sound_datap2[ 4] >> 4) <<  4) |
-                       				    ((u16)(sound_datap2[ 8] >> 4) <<  8) |
-                       				    ((u16)(sound_datap2[12] >> 4) << 12);
-					}
-					ADPCM_DecodeBlock16( &xdp->right,  sound_groupsp[headtable[i]+1], data,
-                           			    destp+1, 2 );
-
-	        		destp += 28*2;
+				destp += 28*2;
+			} else {
+				if (units == 4) {
+					ADPCM_DecodeUnit8( &xdp->left, p0, sound_datap, u,     destp,      1 );
+					ADPCM_DecodeUnit8( &xdp->left, p1, sound_datap, u + 1, destp + 28, 1 );
+				} else {
+					ADPCM_DecodeUnit4( &xdp->left, p0, sound_datap, u,     destp,      1 );
+					ADPCM_DecodeUnit4( &xdp->left, p1, sound_datap, u + 1, destp + 28, 1 );
 				}
-	    	}
-		}
-	} else { // mono
-		if ((xdp->nbits == 8) && (xdp->freq == 37800)) { // level A
-			for (j=0; j < 18; j++) {
-    			sound_groupsp = srcp + j * 128;		// sound groups header
-    			sound_datap = sound_groupsp + 16;	// sound data just after the header
-
-    			for (i=0; i < nbits; i++) {
-        			datap = data;
-        			sound_datap2 = sound_datap + i;
-        			for (k=0; k < 14; k++, sound_datap2 += 8) {
-           					*(datap++) = (u16)sound_datap2[0] |
-                       				     (u16)(sound_datap2[4] << 8);
-					}
-	        		ADPCM_DecodeBlock16( &xdp->left,  sound_groupsp[headtable[i]+0], data,
-                           			    destp, 1 );
-
-	        		destp += 28;
-
-	        		datap = data;
-	        		sound_datap2 = sound_datap + i;
-        			for (k=0; k < 14; k++, sound_datap2 += 8) {
-           					*(datap++) = (u16)sound_datap2[0] |
-                       				     (u16)(sound_datap2[4] << 8);
-					}
-	       			ADPCM_DecodeBlock16( &xdp->left,  sound_groupsp[headtable[i]+1], data,
-                           			    destp, 1 );
-
-					destp += 28;
-				}
-	    	}
-		} else { // level B/C
-			for (j=0; j < 18; j++) {
-	    		sound_groupsp = srcp + j * 128;		// sound groups header
-	    		sound_datap = sound_groupsp + 16;	// sound data just after the header
-
-	    		for (i=0; i < nbits; i++) {
-	        		datap = data;
-	        		sound_datap2 = sound_datap + i;
-        			for (k=0; k < 7; k++, sound_datap2 += 16) {
-           					*(datap++) = (u16)(sound_datap2[ 0] & 0x0f) |
-                       				    ((u16)(sound_datap2[ 4] & 0x0f) <<  4) |
-                       				    ((u16)(sound_datap2[ 8] & 0x0f) <<  8) |
-                       				    ((u16)(sound_datap2[12] & 0x0f) << 12);
-					}
-	        		ADPCM_DecodeBlock16( &xdp->left,  sound_groupsp[headtable[i]+0], data,
-                           			    destp, 1 );
-
-	        		destp += 28;
-
-	        		datap = data;
-	        		sound_datap2 = sound_datap + i;
-        			for (k=0; k < 7; k++, sound_datap2 += 16) {
-            				*(datap++) = (u16)(sound_datap2[ 0] >> 4) |
-                       	    		    ((u16)(sound_datap2[ 4] >> 4) <<  4) |
-                        				((u16)(sound_datap2[ 8] >> 4) <<  8) |
-                        				((u16)(sound_datap2[12] >> 4) << 12);
-        			}
-	       			ADPCM_DecodeBlock16( &xdp->left,  sound_groupsp[headtable[i]+1], data,
-                           			    destp, 1 );
-
-					destp += 28;
-				}
-    		}
+				destp += 28*2;
+			}
 		}
 	}
 }
@@ -317,15 +232,18 @@ static int parse_xa_audio_sector( xa_decode_t *xdp,
 			default: xdp->stereo = 0; break;
 		}
 
-		if ( xdp->freq == 0 )
+		if ( xdp->freq == 0 || xdp->nbits == 0 )
 			return -1;
 
 		ADPCM_InitDecode( &xdp->left );
 		ADPCM_InitDecode( &xdp->right );
 
-		xdp->nsamples = 18 * 28 * 8;
+		// 18 groups of 8 (4-bit) or 4 (8-bit) units of 28 samples
+		xdp->nsamples = 18 * 28 * (xdp->nbits == 4 ? 8 : 4);
 		if (xdp->stereo == 1) xdp->nsamples /= 2;
     }
+	if ( xdp->freq == 0 || xdp->nbits == 0 )
+		return -1;
 	xa_decode_data( xdp, sectorp );
 
 	return 0;

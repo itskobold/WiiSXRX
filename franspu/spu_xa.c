@@ -49,33 +49,34 @@ void FeedXA(xa_decode_t *xap)
 {
 	int sinc,spos,i,iSize;
 	
-	if(!bSPUIsOpen) return;
+	if(!bSPUIsOpen || !XAStart) return;
+	if(xap->freq <= 0 || xap->nsamples <= 0 || xap->nsamples > 4032) return;
 	
 	xapGlobal = xap;                                      // store info for save states
 	XARepeat  = 100;                                      // set up repeat
 	
 	iSize=((44100*xap->nsamples)/xap->freq);              // get size
-	if(!iSize) return;                                    // none? bye
+	if(iSize <= 0) return;                                // none? bye
 	
-	if(XAFeed<XAPlay) {
-		if ((XAPlay-XAFeed)==0) return;               // how much space in my buf?
-	} else {
-		if (((XAEnd-XAFeed) + (XAPlay-XAStart))==0) return;
-	}
+	// no room left in the ring (it is full when XAFeed is just behind XAPlay)?
+	if(XAFeed+1==XAPlay || (XAFeed+1==XAEnd && XAPlay==XAStart)) return;
 	
 	spos=0x10000L;
 	sinc = (xap->nsamples << 16) / iSize;                 // calc freq by num / size
 	
 	if(xap->stereo)
 	{
-		unsigned long * pS=(unsigned long *)xap->pcm;
+		short * pS=xap->pcm;
 		unsigned long l=0;
 		
 		for(i=0;i<iSize;i++)
 		{
 			while(spos>=0x10000L)
 			{
-				l = *pS++;
+				// MixXA wants left in the low half, right in the high half
+				l = (unsigned long)(unsigned short)pS[0] |
+				    ((unsigned long)(unsigned short)pS[1] << 16);
+				pS += 2;
 				spos -= 0x10000L;
 			}
 			
@@ -85,8 +86,8 @@ void FeedXA(xa_decode_t *xap)
 				XAFeed=XAStart;
 			if(XAFeed==XAPlay) 
 			{
-				if(XAPlay!=XAStart)
-					XAFeed=XAPlay-1;
+				// full: step back so the ring doesn't look empty
+				XAFeed = (XAPlay!=XAStart) ? (XAPlay-1) : (XAEnd-1);
 				break;
 			}
 			
@@ -105,7 +106,7 @@ void FeedXA(xa_decode_t *xap)
 				s = *pS++;
 				spos -= 0x10000L;
 			}
-			unsigned long l=s;
+			unsigned long l=(unsigned short)s;
 			
 			*XAFeed++=(l|(l<<16));
 			
@@ -113,8 +114,8 @@ void FeedXA(xa_decode_t *xap)
 				XAFeed=XAStart;
 			if(XAFeed==XAPlay) 
 			{
-				if(XAPlay!=XAStart)
-					XAFeed=XAPlay-1;
+				// full: step back so the ring doesn't look empty
+				XAFeed = (XAPlay!=XAStart) ? (XAPlay-1) : (XAEnd-1);
 				break;
 			}
 			

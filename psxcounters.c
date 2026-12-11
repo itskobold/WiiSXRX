@@ -32,9 +32,13 @@ static void psxRcntUpd(unsigned long index) {
 	if (((!(psxCounters[index].mode & 1)) || (index!=2)) &&
 		psxCounters[index].mode & 0x30) {
 		if (psxCounters[index].mode & 0x10) { // Interrupt on target
-			psxCounters[index].Cycle = ((psxCounters[index].target - psxCounters[index].count) * psxCounters[index].rate) / BIAS;
+			// 16-bit counter: if count is already past target it has to wrap first
+			u32 diff = (psxCounters[index].target - psxCounters[index].count) & 0xffff;
+			if (diff == 0 && index < 3) diff = 0x10000;
+			if (index >= 3) diff = psxCounters[index].target - psxCounters[index].count;
+			psxCounters[index].Cycle = (diff * psxCounters[index].rate) / BIAS;
 		} else { // Interrupt on 0xffff
-			psxCounters[index].Cycle = ((0xffff - psxCounters[index].count) * psxCounters[index].rate) / BIAS;
+			psxCounters[index].Cycle = (((0xffff - psxCounters[index].count) & 0xffff) * psxCounters[index].rate) / BIAS;
 		}
 	} else psxCounters[index].Cycle = 0xffffffff;
 //	if (index == 2) SysPrintf("Cycle %x\n", psxCounters[index].Cycle);
@@ -98,6 +102,7 @@ void psxRcntInit() {
 	} else cnts = 4;
 
 	psxRcntUpd(0); psxRcntUpd(1); psxRcntUpd(2); psxRcntUpd(3);
+	if (cnts >= 5) psxRcntUpd(4);
 	psxRcntSet();
 }
 
@@ -166,6 +171,7 @@ void psxRcntUpdate() {
 }
 
 void psxRcntWcount(u32 index, u32 value) {
+	if (index > 2) return;
 //	SysPrintf("writeCcount[%d] = %x\n", index, value);
 //	PSXCPU_LOG("writeCcount[%d] = %x\n", index, value);
 	psxCounters[index].count = value;
@@ -173,35 +179,50 @@ void psxRcntWcount(u32 index, u32 value) {
 	psxRcntSet();
 }
 
+/* Current 16-bit counter value (without the RCntFix read hacks). */
+static u32 psxRcntRaw(u32 index) {
+	u32 elapsed;
+	if (psxCounters[index].rate == 0) psxCounters[index].rate = 1;
+	elapsed = (psxRegs.cycle - psxCounters[index].sCycle) / psxCounters[index].rate;
+	if (!((psxCounters[index].mode & 0x08) && Config.RCntFix)) elapsed *= BIAS;
+	return (psxCounters[index].count + elapsed) & 0xffff;
+}
+
+/* Cycles per scanline, derived from the full frame time (and not from
+ * psxCounters[3].rate, which changes between the active and VBlank parts
+ * of the frame). */
+static u32 psxRcntHsyncRate() {
+	u32 frame = Config.PsxType ? (PSXCLK / 50) : (PSXCLK / 60); // ntsc - 0 | pal - 1
+	u32 rate = frame / 262;
+	if (Config.VSyncWA) rate /= 2;
+	return rate ? rate : 1;
+}
+
 void psxRcntWmode(u32 index, u32 value)  {
 //	SysPrintf("writeCmode[%ld] = %lx\n", index, value);
+	if (index > 2) return;
 	psxCounters[index].mode = value;
 	psxCounters[index].count = 0;
 	if(index == 0) {
-		switch (value & 0x300) {
-			case 0x100:
-				psxCounters[index].rate = ((psxCounters[3].rate /** BIAS*/) / 386) / 262; // seems ok
-				break;
-			default:
-				psxCounters[index].rate = 1;
+		if (value & 0x100) { // dot clock (sources 1 and 3)
+			psxCounters[index].rate = psxRcntHsyncRate() / 386; // seems ok
+			if (psxCounters[index].rate == 0) psxCounters[index].rate = 1;
+		} else {
+			psxCounters[index].rate = 1;
 		}
 	}
 	else if(index == 1) {
-		switch (value & 0x300) {
-			case 0x100:
-				psxCounters[index].rate = (psxCounters[3].rate /** BIAS*/) / 262; // seems ok
-				break;
-			default:
-				psxCounters[index].rate = 1;
+		if (value & 0x100) { // hblank (sources 1 and 3)
+			psxCounters[index].rate = psxRcntHsyncRate();
+		} else {
+			psxCounters[index].rate = 1;
 		}
 	}
 	else if(index == 2) {
-		switch (value & 0x300) {
-			case 0x200:
-				psxCounters[index].rate = 8; // 1/8 speed
-				break;
-			default:
-				psxCounters[index].rate = 1; // normal speed
+		if (value & 0x200) { // system clock / 8 (sources 2 and 3)
+			psxCounters[index].rate = 8; // 1/8 speed
+		} else {
+			psxCounters[index].rate = 1; // normal speed
 		}
 	}
 
@@ -212,6 +233,9 @@ void psxRcntWmode(u32 index, u32 value)  {
 
 void psxRcntWtarget(u32 index, u32 value) {
 //	SysPrintf("writeCtarget[%ld] = %lx\n", index, value);
+	if (index > 2) return;
+	// keep the progress the counter made so far
+	psxCounters[index].count = psxRcntRaw(index);
 	psxCounters[index].target = value;
 	psxRcntUpd(index);
 	psxRcntSet();
@@ -219,6 +243,9 @@ void psxRcntWtarget(u32 index, u32 value) {
 
 u32 psxRcntRcount(u32 index) {
 	u32 ret;
+
+	if (index > 4) return 0;
+	if (psxCounters[index].rate == 0) psxCounters[index].rate = 1;
 
 //	if ((!(psxCounters[index].mode & 1)) || (index!=2)) {
 		if (psxCounters[index].mode & 0x08) { // Wrap at target
@@ -228,7 +255,7 @@ u32 psxRcntRcount(u32 index) {
 				ret = (psxCounters[index].count + BIAS * ((psxRegs.cycle - psxCounters[index].sCycle) / psxCounters[index].rate)) & 0xffff;
 			}
 		} else { // Wrap at 0xffff
-			ret = (psxCounters[index].count + BIAS * (psxRegs.cycle / psxCounters[index].rate)) & 0xffff;
+			ret = (psxCounters[index].count + BIAS * ((psxRegs.cycle - psxCounters[index].sCycle) / psxCounters[index].rate)) & 0xffff;
 			if (Config.RCntFix) { // Vandal Hearts 1/2
 				ret/= 16;
 			}
@@ -246,6 +273,13 @@ int psxRcntFreeze(gzFile f, int Mode) {
 
 	gzfreezel(psxCounters);
 	gzfreezel(Unused);
+
+	if (Mode == 0) {
+		int i;
+		for (i = 0; i < 5; i++)
+			if (psxCounters[i].rate == 0) psxCounters[i].rate = 1;
+		psxRcntSet();
+	}
 
 	return 0;
 }

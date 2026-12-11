@@ -100,7 +100,9 @@ void BuildDispMenu(int iInc)
  if(iMPos<0) iMPos=3;                                  // wrap around
  if(iMPos>3) iMPos=0;
 
- strcpy(szMenuBuf,"        ");     // main menu items
+ // main menu items: blank up to the mode/slot indicators at 23 and 24
+ memset(szMenuBuf,' ',25);
+ szMenuBuf[25]=0;
 
  if(dwCoreFlags&1)  szMenuBuf[23]  = 'A';
  if(dwCoreFlags&2)  szMenuBuf[23]  = 'M';

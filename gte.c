@@ -215,18 +215,11 @@ __inline void MTC2(u32 value, int reg) {
 		case 30:
 			psxRegs.CP2D.r[30] = value;
 
+			// LZCR = number of leading bits equal to the sign bit
 			a = psxRegs.CP2D.r[30];
-			if (a > 0) {
-				int i;
-				for (i=31; (a & (1 << i)) == 0 && i >= 0; i--);
-				psxRegs.CP2D.r[31] = 31 - i;
-			} else if (a < 0) {
-				int i;
-				a^= 0xffffffff;
-				for (i=31; (a & (1 << i)) == 0 && i >= 0; i--);
-				psxRegs.CP2D.r[31] = 31 - i;
-			} else {
-				psxRegs.CP2D.r[31] = 32;
+			{
+				u32 ua = (a < 0) ? ~(u32)a : (u32)a;
+				psxRegs.CP2D.r[31] = ua ? __builtin_clz(ua) : 32;
 			}
 			break;
 		
@@ -264,57 +257,57 @@ void gteSWC2() {
 }
 
 __inline float NC_OVERFLOW1(float x) {
-	if (x<-2147483648.0) {gteFLAG |= 1<<29;}	
-	else if (x> 2147483647.0) {gteFLAG |= 1<<26;}
+	if (x<-2147483648.0) {gteFLAG |= 1<<27;}	
+	else if (x> 2147483647.0) {gteFLAG |= 1<<30;}
 
 	return x;
 }
 
 __inline float NC_OVERFLOW2(float x) {
-	if (x<-2147483648.0) {gteFLAG |= 1<<28;}	
-	else if (x> 2147483647.0) {gteFLAG |= 1<<25;}
+	if (x<-2147483648.0) {gteFLAG |= 1<<26;}	
+	else if (x> 2147483647.0) {gteFLAG |= 1<<29;}
 	
 	return x;
 }
 
 __inline float NC_OVERFLOW3(float x) {
-	if (x<-2147483648.0) {gteFLAG |= 1<<27;}	
-	else if (x> 2147483647.0) {gteFLAG |= 1<<24;}
+	if (x<-2147483648.0) {gteFLAG |= 1<<25;}	
+	else if (x> 2147483647.0) {gteFLAG |= 1<<28;}
 	
 	return x;
 }
 
 __inline float NC_OVERFLOW4(float x) {
-	if (x<-2147483648.0) {gteFLAG |= 1<<16;}	
-	else if (x> 2147483647.0) {gteFLAG |= 1<<15;}
+	if (x<-2147483648.0) {gteFLAG |= 1<<15;}	
+	else if (x> 2147483647.0) {gteFLAG |= 1<<16;}
 	
 	return x;
 }
 
 __inline s32 FNC_OVERFLOW1(s64 x) {
-	if (x< (s64)0xffffffff80000000LL) {gteFLAG |= 1<<29;}	
-	else if (x> 2147483647) {gteFLAG |= 1<<26;}
+	if (x< (s64)0xffffffff80000000LL) {gteFLAG |= 1<<27;}	
+	else if (x> 2147483647) {gteFLAG |= 1<<30;}
 
 	return (s32)x;
 }
 
 __inline s32 FNC_OVERFLOW2(s64 x) {
-	if (x< (s64)0xffffffff80000000LL) {gteFLAG |= 1<<28;}	
-	else if (x> 2147483647) {gteFLAG |= 1<<25;}
+	if (x< (s64)0xffffffff80000000LL) {gteFLAG |= 1<<26;}	
+	else if (x> 2147483647) {gteFLAG |= 1<<29;}
 	
 	return (s32)x;
 }
 
 __inline s32 FNC_OVERFLOW3(s64 x) {
-	if (x< (s64)0xffffffff80000000LL) {gteFLAG |= 1<<27;}	
-	else if (x> 2147483647) {gteFLAG |= 1<<24;}
+	if (x< (s64)0xffffffff80000000LL) {gteFLAG |= 1<<25;}	
+	else if (x> 2147483647) {gteFLAG |= 1<<28;}
 	
 	return (s32)x;
 }
 
 __inline s32 FNC_OVERFLOW4(s64 x) {
-	if (x< (s64)0xffffffff80000000LL) {gteFLAG |= 1<<16;}	
-	else if (x> 2147483647) {gteFLAG |= 1<<15;}
+	if (x< (s64)0xffffffff80000000LL) {gteFLAG |= 1<<15;}	
+	else if (x> 2147483647) {gteFLAG |= 1<<16;}
 	
 	return (s32)x;
 }
@@ -356,12 +349,18 @@ __inline float limG2(float x) {
 	return (x);
 }
 
-__inline s32 F12limA1S(s64 x) { _LIMX(-32768<<12, 32767<<12, 24); }
-__inline s32 F12limA2S(s64 x) { _LIMX(-32768<<12, 32767<<12, 23); }
-__inline s32 F12limA3S(s64 x) { _LIMX(-32768<<12, 32767<<12, 22); }
-__inline s32 F12limA1U(s64 x) { _LIMX(0, 32767<<12, 24); }
-__inline s32 F12limA2U(s64 x) { _LIMX(0, 32767<<12, 23); }
-__inline s32 F12limA3U(s64 x) { _LIMX(0, 32767<<12, 22); }
+__inline s32 F12limA1S(s64 x) { _LIMX(-(32768LL<<12), 32767LL<<12, 24); }
+__inline s32 F12limA2S(s64 x) { _LIMX(-(32768LL<<12), 32767LL<<12, 23); }
+__inline s32 F12limA3S(s64 x) { _LIMX(-(32768LL<<12), 32767LL<<12, 22); }
+__inline s32 F12limA1U(s64 x) { _LIMX(0, 32767LL<<12, 24); }
+__inline s32 F12limA2U(s64 x) { _LIMX(0, 32767LL<<12, 23); }
+__inline s32 F12limA3U(s64 x) { _LIMX(0, 32767LL<<12, 22); }
+/* IR range scaled by 2^8 (used for the depth cue of a R*IR product) */
+__inline s32 F8limA1S(s64 x) { _LIMX(-(32768LL<<8), 32767LL<<8, 24); }
+__inline s32 F8limA2S(s64 x) { _LIMX(-(32768LL<<8), 32767LL<<8, 23); }
+__inline s32 F8limA3S(s64 x) { _LIMX(-(32768LL<<8), 32767LL<<8, 22); }
+/* 32-bit lighting sum: 3 s16*s16 products don't fit in an int */
+#define GTE_SUM3(a1, b1, a2, b2, a3, b3) ((s64)(a1)*(b1) + (s64)(a2)*(b2) + (s64)(a3)*(b3))
 
 __inline s16 FlimA1S(s32 x) { _LIMX(-32768, 32767, 24); }
 __inline s16 FlimA2S(s32 x) { _LIMX(-32768, 32767, 23); }
@@ -375,7 +374,7 @@ __inline u8  FlimB3 (s32 x) { _LIMX(0, 255, 19); }
 __inline u16 FlimC  (s32 x) { _LIMX(0, 65535, 18); }
 __inline s32 FlimD1 (s32 x) { _LIMX(-1024, 1023, 14); }
 __inline s32 FlimD2 (s32 x) { _LIMX(-1024, 1023, 13); }
-__inline s32 FlimE  (s32 x) { _LIMX(0, 65535, 12); }
+__inline s32 FlimE  (s32 x) { _LIMX(0, 4096, 12); } // IR0 is 0..0x1000
 //__inline s32 FlimE  (s32 x) { _LIMX(0, 4095, 12); }
 
 __inline s32 FlimG1(s64 x) {
@@ -427,9 +426,9 @@ __inline s32 FlimG2(s64 x) {
 //********END OF LIMITATIONS**********************************/
 
 #define GTE_RTPS1(vn) { \
-	gteMAC1 = FNC_OVERFLOW1(((signed long)(gteR11*gteVX##vn + gteR12*gteVY##vn + gteR13*gteVZ##vn)>>12) + gteTRX); \
-	gteMAC2 = FNC_OVERFLOW2(((signed long)(gteR21*gteVX##vn + gteR22*gteVY##vn + gteR23*gteVZ##vn)>>12) + gteTRY); \
-	gteMAC3 = FNC_OVERFLOW3(((signed long)(gteR31*gteVX##vn + gteR32*gteVY##vn + gteR33*gteVZ##vn)>>12) + gteTRZ); \
+	gteMAC1 = FNC_OVERFLOW1((GTE_SUM3(gteR11,gteVX##vn, gteR12,gteVY##vn, gteR13,gteVZ##vn)>>12) + gteTRX); \
+	gteMAC2 = FNC_OVERFLOW2((GTE_SUM3(gteR21,gteVX##vn, gteR22,gteVY##vn, gteR23,gteVZ##vn)>>12) + gteTRY); \
+	gteMAC3 = FNC_OVERFLOW3((GTE_SUM3(gteR31,gteVX##vn, gteR32,gteVY##vn, gteR33,gteVZ##vn)>>12) + gteTRZ); \
 }
 
 /*	gteMAC1 = NC_OVERFLOW1(((signed long)(gteR11*gteVX0 + gteR12*gteVY0 + gteR13*gteVZ0)>>12) + gteTRX);
@@ -690,9 +689,9 @@ void gteRTPT() {
 #define gte_C33 gteLB3
 
 #define _MVMVA_FUNC(_v0, _v1, _v2, mx) { \
-	SSX = (_v0) * mx##11 + (_v1) * mx##12 + (_v2) * mx##13; \
-	SSY = (_v0) * mx##21 + (_v1) * mx##22 + (_v2) * mx##23; \
-	SSZ = (_v0) * mx##31 + (_v1) * mx##32 + (_v2) * mx##33; \
+	SSX = GTE_SUM3((_v0), mx##11, (_v1), mx##12, (_v2), mx##13); \
+	SSY = GTE_SUM3((_v0), mx##21, (_v1), mx##22, (_v2), mx##23); \
+	SSZ = GTE_SUM3((_v0), mx##31, (_v1), mx##32, (_v2), mx##33); \
 }
 
 void gteMVMVA() {
@@ -732,27 +731,29 @@ void gteMVMVA() {
 			SSX = SSY = SSZ = 0;
 	}
 
+	// the translation vector is added in 12-bit fixed point, before the
+	// optional (sf) shift
+	switch (psxRegs.code & 0x6000) {
+		case 0x0000: // Add TR
+			SSX+= (s64)gteTRX << 12;
+			SSY+= (s64)gteTRY << 12;
+			SSZ+= (s64)gteTRZ << 12;
+			break;
+		case 0x2000: // Add BK
+			SSX+= (s64)gteRBK << 12;
+			SSY+= (s64)gteGBK << 12;
+			SSZ+= (s64)gteBBK << 12;
+			break;
+		case 0x4000: // Add FC
+			SSX+= (s64)gteRFC << 12;
+			SSY+= (s64)gteGFC << 12;
+			SSZ+= (s64)gteBFC << 12;
+			break;
+	}
+
 	if (psxRegs.code & 0x80000) {
 //		SSX /= 4096.0; SSY /= 4096.0; SSZ /= 4096.0;
 		SSX>>= 12; SSY>>= 12; SSZ>>= 12;
-	}
-
-	switch (psxRegs.code & 0x6000) {
-		case 0x0000: // Add TR
-			SSX+= gteTRX;
-			SSY+= gteTRY;
-			SSZ+= gteTRZ;
-			break;
-		case 0x2000: // Add BK
-			SSX+= gteRBK;
-			SSY+= gteGBK;
-			SSZ+= gteBBK;
-			break;
-		case 0x4000: // Add FC
-			SSX+= gteRFC;
-			SSY+= gteGFC;
-			SSZ+= gteBFC;
-			break;
 	}
 
 	gteFLAG = 0;
@@ -941,13 +942,17 @@ void gteSQR() {
 #endif
 }
 
+/* light vector and light color: IR values are clamped to 0..0x7fff */
+#define GTE_LIGHT(vn) \
+	gte_LL1 = FlimA1U(GTE_SUM3(gteL11,gteVX##vn, gteL12,gteVY##vn, gteL13,gteVZ##vn) >> 12); \
+	gte_LL2 = FlimA2U(GTE_SUM3(gteL21,gteVX##vn, gteL22,gteVY##vn, gteL23,gteVZ##vn) >> 12); \
+	gte_LL3 = FlimA3U(GTE_SUM3(gteL31,gteVX##vn, gteL32,gteVY##vn, gteL33,gteVZ##vn) >> 12);
+
 #define GTE_NCCS(vn) \
-	gte_LL1 = F12limA1U((gteL11*gteVX##vn + gteL12*gteVY##vn + gteL13*gteVZ##vn) >> 12); \
-	gte_LL2 = F12limA2U((gteL21*gteVX##vn + gteL22*gteVY##vn + gteL23*gteVZ##vn) >> 12); \
-	gte_LL3 = F12limA3U((gteL31*gteVX##vn + gteL32*gteVY##vn + gteL33*gteVZ##vn) >> 12); \
-	gte_RRLT= F12limA1U(gteRBK + ((gteLR1*gte_LL1 + gteLR2*gte_LL2 + gteLR3*gte_LL3) >> 12)); \
-	gte_GGLT= F12limA2U(gteGBK + ((gteLG1*gte_LL1 + gteLG2*gte_LL2 + gteLG3*gte_LL3) >> 12)); \
-	gte_BBLT= F12limA3U(gteBBK + ((gteLB1*gte_LL1 + gteLB2*gte_LL2 + gteLB3*gte_LL3) >> 12)); \
+	GTE_LIGHT(vn) \
+	gte_RRLT= FlimA1U(gteRBK + (GTE_SUM3(gteLR1,gte_LL1, gteLR2,gte_LL2, gteLR3,gte_LL3) >> 12)); \
+	gte_GGLT= FlimA2U(gteGBK + (GTE_SUM3(gteLG1,gte_LL1, gteLG2,gte_LL2, gteLG3,gte_LL3) >> 12)); \
+	gte_BBLT= FlimA3U(gteBBK + (GTE_SUM3(gteLB1,gte_LL1, gteLB2,gte_LL2, gteLB3,gte_LL3) >> 12)); \
  \
 	gteMAC1 = (long)(((s64)((u32)gteR<<12)*gte_RRLT) >> 20);\
 	gteMAC2 = (long)(((s64)((u32)gteG<<12)*gte_GGLT) >> 20);\
@@ -1161,19 +1166,17 @@ gte_BBLT= limA3U(gteBBK/4096.0f + (gteLB1/4096.0f*gte_LL1 + gteLB2/4096.0f*gte_L
 	gteMAC3 = (long)(gte_BB0 << 4);
 */
 #define GTE_NCDS(vn) \
-	gte_LL1 = F12limA1U((gteL11*gteVX##vn + gteL12*gteVY##vn + gteL13*gteVZ##vn) >> 12); \
-	gte_LL2 = F12limA2U((gteL21*gteVX##vn + gteL22*gteVY##vn + gteL23*gteVZ##vn) >> 12); \
-	gte_LL3 = F12limA3U((gteL31*gteVX##vn + gteL32*gteVY##vn + gteL33*gteVZ##vn) >> 12); \
-	gte_RRLT= F12limA1U(gteRBK + ((gteLR1*gte_LL1 + gteLR2*gte_LL2 + gteLR3*gte_LL3) >> 12)); \
-	gte_GGLT= F12limA2U(gteGBK + ((gteLG1*gte_LL1 + gteLG2*gte_LL2 + gteLG3*gte_LL3) >> 12)); \
-	gte_BBLT= F12limA3U(gteBBK + ((gteLB1*gte_LL1 + gteLB2*gte_LL2 + gteLB3*gte_LL3) >> 12)); \
+	GTE_LIGHT(vn) \
+	gte_RRLT= FlimA1U(gteRBK + (GTE_SUM3(gteLR1,gte_LL1, gteLR2,gte_LL2, gteLR3,gte_LL3) >> 12)); \
+	gte_GGLT= FlimA2U(gteGBK + (GTE_SUM3(gteLG1,gte_LL1, gteLG2,gte_LL2, gteLG3,gte_LL3) >> 12)); \
+	gte_BBLT= FlimA3U(gteBBK + (GTE_SUM3(gteLB1,gte_LL1, gteLB2,gte_LL2, gteLB3,gte_LL3) >> 12)); \
  \
 	gte_RR0 = (long)(((s64)((u32)gteR<<12)*gte_RRLT) >> 12);\
 	gte_GG0 = (long)(((s64)((u32)gteG<<12)*gte_GGLT) >> 12);\
 	gte_BB0 = (long)(((s64)((u32)gteB<<12)*gte_BBLT) >> 12);\
-	gteMAC1 = (long)((gte_RR0 + (((s64)gteIR0 * F12limA1S((s64)(gteRFC << 8) - gte_RR0)) >> 12)) >> 8);\
-	gteMAC2 = (long)((gte_GG0 + (((s64)gteIR0 * F12limA2S((s64)(gteGFC << 8) - gte_GG0)) >> 12)) >> 8);\
-	gteMAC3 = (long)((gte_BB0 + (((s64)gteIR0 * F12limA3S((s64)(gteBFC << 8) - gte_BB0)) >> 12)) >> 8);
+	gteMAC1 = (long)((gte_RR0 + (((s64)gteIR0 * F8limA1S(((s64)gteRFC << 8) - gte_RR0)) >> 12)) >> 8);\
+	gteMAC2 = (long)((gte_GG0 + (((s64)gteIR0 * F8limA2S(((s64)gteGFC << 8) - gte_GG0)) >> 12)) >> 8);\
+	gteMAC3 = (long)((gte_BB0 + (((s64)gteIR0 * F8limA3S(((s64)gteBFC << 8) - gte_BB0)) >> 12)) >> 8);
 
 void gteNCDS() {
 	s32 gte_LL1, gte_LL2, gte_LL3;
@@ -1580,11 +1583,14 @@ void gteDCPL() {
 	}
 #endif
 
-	gteMAC1 = ( (signed long)(gteR)*gteIR1 + (gteIR0*(signed short)FlimA1S(gteRFC - ((gteR*gteIR1)>>12) )) ) >>8;
-	gteMAC2 = ( (signed long)(gteG)*gteIR2 + (gteIR0*(signed short)FlimA2S(gteGFC - ((gteG*gteIR2)>>12) )) ) >>8;
-	gteMAC3 = ( (signed long)(gteB)*gteIR3 + (gteIR0*(signed short)FlimA3S(gteBFC - ((gteB*gteIR3)>>12) )) ) >>8;
-
+	// flags must be cleared before the saturations below set them
 	gteFLAG=0;
+
+	// MAC = R*IR (4 fractional bits) + IR0 * (FC - R*IR) (12 fractional bits)
+	gteMAC1 = (((s32)gteR*gteIR1) >> 8) + ((gteIR0*(signed short)FlimA1S(gteRFC - (((s32)gteR*gteIR1)>>8))) >> 12);
+	gteMAC2 = (((s32)gteG*gteIR2) >> 8) + ((gteIR0*(signed short)FlimA2S(gteGFC - (((s32)gteG*gteIR2)>>8))) >> 12);
+	gteMAC3 = (((s32)gteB*gteIR3) >> 8) + ((gteIR0*(signed short)FlimA3S(gteBFC - (((s32)gteB*gteIR3)>>8))) >> 12);
+
 	MAC2IR();
  
 	gteRGB0 = gteRGB1;
@@ -1790,11 +1796,12 @@ void gteDPCS() {
 /*	gteMAC1 = (gteR<<4) + ( (gteIR0*(signed short)limA1S(gteRFC-(gteR<<4)) ) >>12);
 	gteMAC2 = (gteG<<4) + ( (gteIR0*(signed short)limA2S(gteGFC-(gteG<<4)) ) >>12);
 	gteMAC3 = (gteB<<4) + ( (gteIR0*(signed short)limA3S(gteBFC-(gteB<<4)) ) >>12);*/
+	// flags must be cleared before the saturations below set them
+	gteFLAG = 0;
 	gteMAC1 = (gteR<<4) + ( (gteIR0*(signed short)FlimA1S(gteRFC-(gteR<<4)) ) >>12);
 	gteMAC2 = (gteG<<4) + ( (gteIR0*(signed short)FlimA2S(gteGFC-(gteG<<4)) ) >>12);
 	gteMAC3 = (gteB<<4) + ( (gteIR0*(signed short)FlimA3S(gteBFC-(gteB<<4)) ) >>12);
 
-	gteFLAG = 0;
 	MAC2IR();
 	
 	gteRGB0 = gteRGB1;
@@ -1885,45 +1892,46 @@ void gteDPCT() {
 /*	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)limA1S(gteRFC-(gteR0<<4)) ) >>12);
 	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)limA2S(gteGFC-(gteG0<<4)) ) >>12);
 	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)limA3S(gteBFC-(gteB0<<4)) ) >>12);*/
-	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)FlimA1S(gteRFC-(gteR0<<4)) ) >>12);
-	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)FlimA2S(gteGFC-(gteG0<<4)) ) >>12);
-	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)FlimA3S(gteBFC-(gteB0<<4)) ) >>12);
-//	MAC2IR();
-	
-	gteRGB0 = gteRGB1;
-	gteRGB1 = gteRGB2;
-	
-/*	gteR2 = limB1(gteMAC1 / 16.0f);
-	gteG2 = limB2(gteMAC2 / 16.0f);
-	gteB2 = limB3(gteMAC3 / 16.0f); gteCODE2 = gteCODE;*/
-	gteR2 = FlimB1(gteMAC1 >> 4);
-	gteG2 = FlimB2(gteMAC2 >> 4);
-	gteB2 = FlimB3(gteMAC3 >> 4); gteCODE2 = gteCODE;
-
-/*	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)limA1S(gteRFC-(gteR0<<4)) ) >>12);
-	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)limA2S(gteGFC-(gteG0<<4)) ) >>12);
-	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)limA3S(gteBFC-(gteB0<<4)) ) >>12);*/
-	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)FlimA1S(gteRFC-(gteR0<<4)) ) >>12);
-	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)FlimA2S(gteGFC-(gteG0<<4)) ) >>12);
-	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)FlimA3S(gteBFC-(gteB0<<4)) ) >>12);
-//	MAC2IR();
-	gteRGB0 = gteRGB1;
-	gteRGB1 = gteRGB2;
-
-/*	gteR2 = limB1(gteMAC1 / 16.0f);
-	gteG2 = limB2(gteMAC2 / 16.0f);
-	gteB2 = limB3(gteMAC3 / 16.0f); gteCODE2 = gteCODE;*/
-	gteR2 = FlimB1(gteMAC1 >> 4);
-	gteG2 = FlimB2(gteMAC2 >> 4);
-	gteB2 = FlimB3(gteMAC3 >> 4); gteCODE2 = gteCODE;
-
-/*	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)limA1S(gteRFC-(gteR0<<4)) ) >>12);
-	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)limA2S(gteGFC-(gteG0<<4)) ) >>12);
-	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)limA3S(gteBFC-(gteB0<<4)) ) >>12);*/
-	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)FlimA1S(gteRFC-(gteR0<<4)) ) >>12);
-	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)FlimA2S(gteGFC-(gteG0<<4)) ) >>12);
-	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)FlimA3S(gteBFC-(gteB0<<4)) ) >>12);
+	// flags must be cleared before the saturations below set them
 	gteFLAG = 0;
+	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)FlimA1S(gteRFC-(gteR0<<4)) ) >>12);
+	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)FlimA2S(gteGFC-(gteG0<<4)) ) >>12);
+	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)FlimA3S(gteBFC-(gteB0<<4)) ) >>12);
+//	MAC2IR();
+	
+	gteRGB0 = gteRGB1;
+	gteRGB1 = gteRGB2;
+	
+/*	gteR2 = limB1(gteMAC1 / 16.0f);
+	gteG2 = limB2(gteMAC2 / 16.0f);
+	gteB2 = limB3(gteMAC3 / 16.0f); gteCODE2 = gteCODE;*/
+	gteR2 = FlimB1(gteMAC1 >> 4);
+	gteG2 = FlimB2(gteMAC2 >> 4);
+	gteB2 = FlimB3(gteMAC3 >> 4); gteCODE2 = gteCODE;
+
+/*	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)limA1S(gteRFC-(gteR0<<4)) ) >>12);
+	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)limA2S(gteGFC-(gteG0<<4)) ) >>12);
+	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)limA3S(gteBFC-(gteB0<<4)) ) >>12);*/
+	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)FlimA1S(gteRFC-(gteR0<<4)) ) >>12);
+	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)FlimA2S(gteGFC-(gteG0<<4)) ) >>12);
+	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)FlimA3S(gteBFC-(gteB0<<4)) ) >>12);
+//	MAC2IR();
+	gteRGB0 = gteRGB1;
+	gteRGB1 = gteRGB2;
+
+/*	gteR2 = limB1(gteMAC1 / 16.0f);
+	gteG2 = limB2(gteMAC2 / 16.0f);
+	gteB2 = limB3(gteMAC3 / 16.0f); gteCODE2 = gteCODE;*/
+	gteR2 = FlimB1(gteMAC1 >> 4);
+	gteG2 = FlimB2(gteMAC2 >> 4);
+	gteB2 = FlimB3(gteMAC3 >> 4); gteCODE2 = gteCODE;
+
+/*	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)limA1S(gteRFC-(gteR0<<4)) ) >>12);
+	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)limA2S(gteGFC-(gteG0<<4)) ) >>12);
+	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)limA3S(gteBFC-(gteB0<<4)) ) >>12);*/
+	gteMAC1 = (gteR0<<4) + ( (gteIR0*(signed short)FlimA1S(gteRFC-(gteR0<<4)) ) >>12);
+	gteMAC2 = (gteG0<<4) + ( (gteIR0*(signed short)FlimA2S(gteGFC-(gteG0<<4)) ) >>12);
+	gteMAC3 = (gteB0<<4) + ( (gteIR0*(signed short)FlimA3S(gteBFC-(gteB0<<4)) ) >>12);
 	MAC2IR();
 	gteRGB0 = gteRGB1;
 	gteRGB1 = gteRGB2;
@@ -1960,12 +1968,10 @@ void gteDPCT() {
 #define LOW(a) (((a) < 0) ? 0 : (a))
 
 #define	GTE_NCS(vn)  \
-	gte_LL1 = F12limA1U((gteL11*gteVX##vn + gteL12*gteVY##vn + gteL13*gteVZ##vn) >> 12); \
-	gte_LL2 = F12limA2U((gteL21*gteVX##vn + gteL22*gteVY##vn + gteL23*gteVZ##vn) >> 12); \
-	gte_LL3 = F12limA3U((gteL31*gteVX##vn + gteL32*gteVY##vn + gteL33*gteVZ##vn) >> 12); \
-	gteMAC1 = F12limA1U(gteRBK + ((gteLR1*gte_LL1 + gteLR2*gte_LL2 + gteLR3*gte_LL3) >> 12)); \
-	gteMAC2 = F12limA2U(gteGBK + ((gteLG1*gte_LL1 + gteLG2*gte_LL2 + gteLG3*gte_LL3) >> 12)); \
-	gteMAC3 = F12limA3U(gteBBK + ((gteLB1*gte_LL1 + gteLB2*gte_LL2 + gteLB3*gte_LL3) >> 12));
+	GTE_LIGHT(vn) \
+	gteMAC1 = FlimA1U(gteRBK + (GTE_SUM3(gteLR1,gte_LL1, gteLR2,gte_LL2, gteLR3,gte_LL3) >> 12)); \
+	gteMAC2 = FlimA2U(gteGBK + (GTE_SUM3(gteLG1,gte_LL1, gteLG2,gte_LL2, gteLG3,gte_LL3) >> 12)); \
+	gteMAC3 = FlimA3U(gteBBK + (GTE_SUM3(gteLB1,gte_LL1, gteLB2,gte_LL2, gteLB3,gte_LL3) >> 12));
 
 void gteNCS() {
 	s32 gte_LL1,gte_LL2,gte_LL3;
@@ -2268,10 +2274,11 @@ void gteINTPL() { //test opcode
 /*	gteMAC1 = gteIR1 + ((gteIR0*(signed short)limA1S(gteRFC-gteIR1))>>12);
 	gteMAC2 = gteIR2 + ((gteIR0*(signed short)limA2S(gteGFC-gteIR2))>>12);
 	gteMAC3 = gteIR3 + ((gteIR0*(signed short)limA3S(gteBFC-gteIR3))>>12);*/
+	// flags must be cleared before the saturations below set them
+	gteFLAG = 0;
 	gteMAC1 = gteIR1 + ((gteIR0*(signed short)FlimA1S(gteRFC-gteIR1))>>12);
 	gteMAC2 = gteIR2 + ((gteIR0*(signed short)FlimA2S(gteGFC-gteIR2))>>12);
 	gteMAC3 = gteIR3 + ((gteIR0*(signed short)FlimA3S(gteBFC-gteIR3))>>12);
-	gteFLAG = 0;
 
 	MAC2IR();
 	gteRGB0 = gteRGB1;
@@ -2307,8 +2314,8 @@ void gteINTPL() { //test opcode
 }
 
 void gteCDP() { //test opcode
-	float RR0,GG0,BB0;
-//	s32 RR0,GG0,BB0;
+	s32 RR0,GG0,BB0;
+	s32 RIR1,GIR2,BIR3;
 #ifdef GTE_DUMP
 	static int sample = 0; sample++;
 #endif
@@ -2343,12 +2350,17 @@ void gteCDP() { //test opcode
 
 	gteFLAG = 0;
 
-	RR0 = NC_OVERFLOW1(gteRBK + (gteLR1*gteIR1 +gteLR2*gteIR2 + gteLR3*gteIR3));
-	GG0 = NC_OVERFLOW2(gteGBK + (gteLG1*gteIR1 +gteLG2*gteIR2 + gteLG3*gteIR3));
-	BB0 = NC_OVERFLOW3(gteBBK + (gteLB1*gteIR1 +gteLB2*gteIR2 + gteLB3*gteIR3));
-	gteMAC1 = gteR*RR0 + gteIR0*limA1S(gteRFC-gteR*RR0);
-	gteMAC2 = gteG*GG0 + gteIR0*limA2S(gteGFC-gteG*GG0);
-	gteMAC3 = gteB*BB0 + gteIR0*limA3S(gteBFC-gteB*BB0);
+	// color matrix * IR + background color, in 12-bit fixed point
+	RR0 = FlimA1U(FNC_OVERFLOW1((((s64)gteRBK << 12) + GTE_SUM3(gteLR1,gteIR1, gteLR2,gteIR2, gteLR3,gteIR3)) >> 12));
+	GG0 = FlimA2U(FNC_OVERFLOW2((((s64)gteGBK << 12) + GTE_SUM3(gteLG1,gteIR1, gteLG2,gteIR2, gteLG3,gteIR3)) >> 12));
+	BB0 = FlimA3U(FNC_OVERFLOW3((((s64)gteBBK << 12) + GTE_SUM3(gteLB1,gteIR1, gteLB2,gteIR2, gteLB3,gteIR3)) >> 12));
+	// depth cue toward the far color
+	RIR1 = ((s32)gteR * RR0) >> 8;
+	GIR2 = ((s32)gteG * GG0) >> 8;
+	BIR3 = ((s32)gteB * BB0) >> 8;
+	gteMAC1 = RIR1 + ((gteIR0 * (s32)FlimA1S(gteRFC - RIR1)) >> 12);
+	gteMAC2 = GIR2 + ((gteIR0 * (s32)FlimA2S(gteGFC - GIR2)) >> 12);
+	gteMAC3 = BIR3 + ((gteIR0 * (s32)FlimA3S(gteBFC - BIR3)) >> 12);
 
 /*	RR0 = FNC_OVERFLOW1(gteRBK + (gteLR1*gteIR1 +gteLR2*gteIR2 + gteLR3*gteIR3));
 	GG0 = FNC_OVERFLOW2(gteGBK + (gteLG1*gteIR1 +gteLG2*gteIR2 + gteLG3*gteIR3));

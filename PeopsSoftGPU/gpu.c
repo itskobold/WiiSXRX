@@ -374,11 +374,14 @@ void CALLBACK GPUmakeSnapshot(void)                    // snapshot of whole vram
  header[0x2A]=0x12;
  header[0x2B]=0x0B;
 
+ // no home directory (as on Wii/GC): don't write anywhere
+ if(getenv("HOME")==NULL) return;
+
  // increment snapshot value & try to get filename
  do
   {
    snapshotnr++;
-   sprintf(filename,"%s/peopssoft%03lu.bmp",getenv("HOME"),snapshotnr);
+   snprintf(filename,sizeof(filename),"%s/peopssoft%03lu.bmp",getenv("HOME"),snapshotnr);
 
    bmpfile=fopen(filename,"rb");
    if (bmpfile == NULL) break;
@@ -395,10 +398,10 @@ void CALLBACK GPUmakeSnapshot(void)                    // snapshot of whole vram
   {
    for(j=0;j<1024;j++)
     {
-     color=psxVuw[i*1024+j];
-     line[j*3+2]=(color<<3)&0xf1;
-     line[j*3+1]=(color>>2)&0xf1;
-     line[j*3+0]=(color>>7)&0xf1;
+     color=GETLE16(&psxVuw[i*1024+j]);                // VRAM is little endian
+     line[j*3+2]=(color<<3)&0xf8;
+     line[j*3+1]=(color>>2)&0xf8;
+     line[j*3+0]=(color>>7)&0xf8;
     }
    fwrite(line,1024*3,1,bmpfile);
   }
@@ -840,6 +843,11 @@ unsigned long PEOPS_GPUreadStatus(void)
 // these are always single packet commands.
 ////////////////////////////////////////////////////////////////////////
 
+void FinishedVRAMWrite(void);
+void FinishedVRAMRead(void);
+void cmdTexturePage(unsigned char * baseAddr);
+void cmdSTP(unsigned char * baseAddr);
+
 void PEOPS_GPUwriteStatus(unsigned long gdata)
 {
  unsigned long lCommand=(gdata>>24)&0xff;
@@ -849,8 +857,18 @@ void PEOPS_GPUwriteStatus(unsigned long gdata)
  switch(lCommand)
   {
    //--------------------------------------------------//
+   // reset command buffer: drop any half sent command or transfer
+   case 0x01:
+    gpuDataC=gpuDataP=0;
+    FinishedVRAMWrite();
+    FinishedVRAMRead();
+    return;
+   //--------------------------------------------------//
    // reset gpu
    case 0x00:
+    gpuDataC=gpuDataP=0;
+    FinishedVRAMWrite();
+    FinishedVRAMRead();
     memset(lGPUInfoVals,0x00,16*sizeof(unsigned long));
     lGPUstatusRet=0x14802000;
     PSXDisplay.Disabled=1;
@@ -965,6 +983,7 @@ void PEOPS_GPUwriteStatus(unsigned long gdata)
     PSXDisplay.Range.x1=(short)((gdata>>12) & 0xfff);
 
     PSXDisplay.Range.x1-=PSXDisplay.Range.x0;
+    if(PSXDisplay.Range.x1<0) PSXDisplay.Range.x1=0;   // end before start
 
     ChangeDispOffsetsX();
 
@@ -982,6 +1001,7 @@ void PEOPS_GPUwriteStatus(unsigned long gdata)
      PSXDisplay.Height = PSXDisplay.Range.y1 -
                          PSXDisplay.Range.y0 +
                          PreviousPSXDisplay.DisplayModeNew.y;
+     if(PSXDisplay.Height<0) PSXDisplay.Height=0;      // end before start
 
      if(PreviousPSXDisplay.Height!=PSXDisplay.Height)
       {
@@ -1134,6 +1154,14 @@ void PEOPS_GPUreadDataMem(unsigned long * pMem, int iSize)
  int i;
 
  if(DataReadMode!=DR_VRAMTRANSFER) return;
+
+ // no transfer set up (GP1 0x04 without GP0 0xC0)
+ if(VRAMRead.ImagePtr==NULL ||
+    VRAMRead.ColsRemaining<=0 || VRAMRead.RowsRemaining<=0)
+  {
+   FinishedVRAMRead();
+   return;
+  }
 
  GPUIsBusy;
 
@@ -1298,6 +1326,13 @@ STARTVRAM:
   {
    BOOL bFinished=FALSE;
 
+   // no transfer set up (GP1 0x04 without GP0 0xA0)
+   if(VRAMWrite.ImagePtr==NULL)
+    {
+     FinishedVRAMWrite();
+     goto ENDVRAM;
+    }
+
    // make sure we are in vram
    while(VRAMWrite.ImagePtr>=psxVuw_eom)
     VRAMWrite.ImagePtr-=iGPUHeight*1024;
@@ -1330,6 +1365,7 @@ STARTVRAM:
           }
          VRAMWrite.RowsRemaining = VRAMWrite.Width;
          VRAMWrite.ImagePtr += 1024 - VRAMWrite.Width;
+         if(VRAMWrite.ImagePtr>=psxVuw_eom) VRAMWrite.ImagePtr-=iGPUHeight*1024;
         }
 
        PUTLE16(VRAMWrite.ImagePtr, (unsigned short)(gdata>>16)); VRAMWrite.ImagePtr++;
@@ -1340,6 +1376,7 @@ STARTVRAM:
      VRAMWrite.RowsRemaining = VRAMWrite.Width;
      VRAMWrite.ColsRemaining--;
      VRAMWrite.ImagePtr += 1024 - VRAMWrite.Width;
+     if(VRAMWrite.ImagePtr>=psxVuw_eom) VRAMWrite.ImagePtr-=iGPUHeight*1024;
      bFinished=TRUE;
     }
 
@@ -1515,13 +1552,24 @@ long PEOPS_GPUdmaChain(unsigned long * baseAddrL, unsigned long addr)
 
    short count = baseAddrB[addr+3];
 
-   unsigned long dmaMem=addr+4;
+   unsigned long dmaMem=(addr+4)&0x1FFFFC;
 
-   if(count>0) PEOPS_GPUwriteDataMem(&baseAddrL[dmaMem>>2],count);
+   if(count>0)
+    {
+     // a packet running past the end of RAM wraps to its start
+     unsigned long room=(0x200000-dmaMem)>>2;
+     if((unsigned long)count<=room)
+      PEOPS_GPUwriteDataMem(&baseAddrL[dmaMem>>2],count);
+     else
+      {
+       PEOPS_GPUwriteDataMem(&baseAddrL[dmaMem>>2],room);
+       PEOPS_GPUwriteDataMem(&baseAddrL[0],count-room);
+      }
+    }
 
    addr = GETLE32(&baseAddrL[addr>>2])&0xffffff;
   }
- while (addr != 0xffffff);
+ while (!(addr & 0x800000));                           // bit 23: end of list
 
  GPUIsIdle;
 
@@ -1593,21 +1641,38 @@ long PEOPS_GPUfreeze(unsigned long ulGetFreezeData,GPUFreeze_t * pF)
 
  if(ulGetFreezeData!=0) return 0;                      // 0: set data (Load State)
 
- lGPUstatusRet=pF->ulStatus;
  memcpy(ulStatusControl,pF->ulControl,256*sizeof(unsigned long));
  //memcpy(psxVub,         pF->psxVRam,  1024*iGPUHeight*2); //done in Misc.c
 
 // RESET TEXTURE STORE HERE, IF YOU USE SOMETHING LIKE THAT
 
- PEOPS_GPUwriteStatus(ulStatusControl[0]);
- PEOPS_GPUwriteStatus(ulStatusControl[1]);
- PEOPS_GPUwriteStatus(ulStatusControl[2]);
- PEOPS_GPUwriteStatus(ulStatusControl[3]);
- PEOPS_GPUwriteStatus(ulStatusControl[8]);                   // try to repair things
- PEOPS_GPUwriteStatus(ulStatusControl[6]);
- PEOPS_GPUwriteStatus(ulStatusControl[7]);
- PEOPS_GPUwriteStatus(ulStatusControl[5]);
- PEOPS_GPUwriteStatus(ulStatusControl[4]);
+ // nothing half sent survives a load
+ gpuDataC=gpuDataP=0;
+ FinishedVRAMWrite();
+ FinishedVRAMRead();
+
+ // replay the display settings. Entries never written hold 0 (GP1 0x00,
+ // a GPU reset), so only entries that really are command k are replayed,
+ // and the reset itself never is.
+ {
+  static const int order[] = { 2, 3, 8, 6, 7, 5, 4 };
+  int k;
+  for(k=0;k<(int)(sizeof(order)/sizeof(order[0]));k++)
+   if((ulStatusControl[order[k]]>>24)==(unsigned long)order[k])
+    PEOPS_GPUwriteStatus(ulStatusControl[order[k]]);
+ }
+
+ lGPUstatusRet=pF->ulStatus;
+
+ // texture page and mask settings are part of the status word
+ {
+  unsigned long cmd;
+  PUTLE32(&cmd, 0xE1000000 | (pF->ulStatus & 0x7ff));
+  cmdTexturePage((unsigned char *)&cmd);
+  PUTLE32(&cmd, 0xE6000000 | ((pF->ulStatus >> 11) & 0x3));
+  cmdSTP((unsigned char *)&cmd);
+ }
+ lGPUstatusRet=pF->ulStatus;
 
  return 1;
 }
@@ -1873,7 +1938,7 @@ void PaintPicDot(unsigned char * p,unsigned char c)
 // so you have to use the frontbuffer to get a fully
 // rendered picture
 
-extern char * Xpixels;
+
 
 void GPUgetScreenPic(unsigned char * pMem)
 {

@@ -33,11 +33,11 @@
 #define SWAPs32(v) SWAP32((s32)(v))
 
 #define SWAPu16(v) SWAP16((u16)(v))
-#define SWAPs16(v) SWAP16((s16)(v))
+#define SWAPs16(v) ((s16)SWAP16((u16)(v)))
 
-#define SWAP16p(ptr) ({u16 __ret, *__ptr=(ptr); __asm__ ("lhbrx %0, 0, %1" : "=r" (__ret) : "r" (__ptr)); __ret;})
-#define SWAP32p(ptr) ({u32 __ret, *__ptr=(ptr); __asm__ ("lwbrx %0, 0, %1" : "=r" (__ret) : "r" (__ptr)); __ret;})
-#define SWAP32wp(ptr,val) ({u32 __val=(val), *__ptr=(ptr); __asm__ ("stwbrx %0, 0, %1" : : "r" (__val), "r" (__ptr) : "memory");})
+#define SWAP16p(ptr) ({u16 __ret, *__ptr=(u16*)(ptr); __asm__ ("lhbrx %0, 0, %1" : "=r" (__ret) : "r" (__ptr), "m" (*__ptr)); __ret;})
+#define SWAP32p(ptr) ({u32 __ret, *__ptr=(u32*)(ptr); __asm__ ("lwbrx %0, 0, %1" : "=r" (__ret) : "r" (__ptr), "m" (*__ptr)); __ret;})
+#define SWAP32wp(ptr,val) ({u32 __val=(val), *__ptr=(u32*)(ptr); __asm__ ("stwbrx %1, 0, %2" : "=m" (*__ptr) : "r" (__val), "r" (__ptr) : "memory");})
 
 #else
 
@@ -51,9 +51,9 @@
 
 extern s8 psxM[0x00220000] __attribute__((aligned(32)));
 #define psxMs8(mem)		psxM[(mem) & 0x1fffff]
-#define psxMs16(mem)	(SWAP16(*(s16*)&psxM[(mem) & 0x1fffff]))
+#define psxMs16(mem)	((s16)SWAP16(*(u16*)&psxM[(mem) & 0x1fffff]))
 #define psxMs32(mem)	(SWAP32(*(s32*)&psxM[(mem) & 0x1fffff]))
-#define psxMu8(mem)		(*(u8*)&psxM[(mem) & 0x1fffff]))
+#define psxMu8(mem)		(*(u8*)&psxM[(mem) & 0x1fffff])
 #define psxMu16(mem)	(SWAP16(*(u16*)&psxM[(mem) & 0x1fffff]))
 #define psxMu32(mem)	(SWAP32(*(u32*)&psxM[(mem) & 0x1fffff]))
 
@@ -66,7 +66,7 @@ extern s8 psxM[0x00220000] __attribute__((aligned(32)));
 
 s8 *psxP;
 #define psxPs8(mem)	    psxP[(mem) & 0xffff]
-#define psxPs16(mem)	(SWAP16(*(s16*)&psxP[(mem) & 0xffff]))
+#define psxPs16(mem)	((s16)SWAP16(*(u16*)&psxP[(mem) & 0xffff]))
 #define psxPs32(mem)	(SWAP32(*(s32*)&psxP[(mem) & 0xffff]))
 #define psxPu8(mem)		(*(u8*) &psxP[(mem) & 0xffff])
 #define psxPu16(mem)	(SWAP16(*(u16*)&psxP[(mem) & 0xffff]))
@@ -81,7 +81,7 @@ s8 *psxP;
 
 extern s8 psxR[0x00080000] __attribute__((aligned(32)));
 #define psxRs8(mem)		psxR[(mem) & 0x7ffff]
-#define psxRs16(mem)	(SWAP16(*(s16*)&psxR[(mem) & 0x7ffff]))
+#define psxRs16(mem)	((s16)SWAP16(*(u16*)&psxR[(mem) & 0x7ffff]))
 #define psxRs32(mem)	(SWAP32(*(s32*)&psxR[(mem) & 0x7ffff]))
 #define psxRu8(mem)		(*(u8* )&psxR[(mem) & 0x7ffff])
 #define psxRu16(mem)	(SWAP16(*(u16*)&psxR[(mem) & 0x7ffff]))
@@ -96,7 +96,7 @@ extern s8 psxR[0x00080000] __attribute__((aligned(32)));
 
 s8 *psxH;
 #define psxHs8(mem)		psxH[(mem) & 0xffff]
-#define psxHs16(mem)	(SWAP16(*(s16*)&psxH[(mem) & 0xffff]))
+#define psxHs16(mem)	((s16)SWAP16(*(u16*)&psxH[(mem) & 0xffff]))
 #define psxHs32(mem)	(SWAP32(*(s32*)&psxH[(mem) & 0xffff]))
 #define psxHu8(mem)		(*(u8*) &psxH[(mem) & 0xffff])
 #define psxHu16(mem)	(SWAP16(*(u16*)&psxH[(mem) & 0xffff]))
@@ -114,7 +114,7 @@ extern u8* psxMemRLUT[0x10000] __attribute__((aligned(32)));
 
 #define PSXM(mem)		(psxMemRLUT[(mem) >> 16] == 0 ? NULL : (u8*)(psxMemRLUT[(mem) >> 16] + ((mem) & 0xffff)))
 #define PSXMs8(mem)		(*(s8 *)PSXM(mem))
-#define PSXMs16(mem)	(SWAP16(*(s16*)PSXM(mem)))
+#define PSXMs16(mem)	((s16)SWAP16(*(u16*)PSXM(mem)))
 #define PSXMs32(mem)	(SWAP32(*(s32*)PSXM(mem)))
 #define PSXMu8(mem)		(*(u8 *)PSXM(mem))
 #define PSXMu16(mem)	(SWAP16(*(u16*)PSXM(mem)))
@@ -138,6 +138,11 @@ void psxMemWrite8 (u32 mem, u8 value);
 void psxMemWrite16(u32 mem, u16 value);
 void psxMemWrite32(u32 mem, u32 value);
 void *psxMemPointer(u32 mem);
+/* Number of bytes that can be safely accessed starting at PSXM(mem),
+ * up to the end of the backing buffer (0 if unmapped). */
+u32  psxMemAvail(u32 mem);
+/* Same, but 0 for read-only regions (BIOS ROM). Use for DMA writes. */
+u32  psxMemAvailW(u32 mem);
 
 #endif /* __PSXMEMORY_H__ */
 

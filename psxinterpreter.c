@@ -30,7 +30,7 @@ int branch = 0;
 int branch2 = 0;
 u32 branchPC;
 
-extern int stop;
+extern volatile int stop;
 
 // These macros are used to assemble the repassembler functions
 
@@ -50,6 +50,12 @@ void (*psxCP0[32])();
 void (*psxCP2[64])();
 void (*psxCP2BSC[32])();
 
+/* Load result still pending while the first instruction at the branch
+ * target executes (see delayRead); committed by doBranch() if that
+ * instruction is itself a branch, so its delay slot sees the new value. */
+static int delayPendingReg = -1;
+static u32 delayPendingVal;
+
 static void delayRead(int reg, u32 bpc) {
 	u32 rold, rnew;
 
@@ -60,14 +66,25 @@ static void delayRead(int reg, u32 bpc) {
 	rnew = psxRegs.GPR.r[reg];
 
 	psxRegs.pc = bpc;
+	branch = 0;
 
 	psxBranchTest();
 
-	psxRegs.GPR.r[reg] = rold;
-	execI(); // first branch opcode
-	psxRegs.GPR.r[reg] = rnew;
+	if (psxRegs.pc != bpc) {
+		// An interrupt was taken before the target instruction:
+		// the load has completed, nothing else to do.
+		return;
+	}
 
-	branch = 0;
+	psxRegs.GPR.r[reg] = rold;
+	delayPendingReg = reg;
+	delayPendingVal = rnew;
+	execI(); // first branch opcode (sees the old value)
+	if (delayPendingReg == reg) {
+		// not consumed by a nested branch: commit the load now
+		psxRegs.GPR.r[reg] = rnew;
+	}
+	delayPendingReg = -1;
 }
 
 static void delayWrite(int reg, u32 bpc) {
@@ -155,9 +172,13 @@ int psxTestLoadDelay(int reg, u32 tmp) {
 
 		case 0x01: // REGIMM
 			switch (_tRt_) {
-				case 0x00: case 0x02:
-				case 0x10: case 0x12: // BLTZ/BGEZ...
+				case 0x00: case 0x01: // BLTZ/BGEZ
 					if (_tRs_ == reg) return 2;
+					break;
+				case 0x10: case 0x11: // BLTZAL/BGEZAL (also write $ra)
+					if (_tRs_ == reg && reg == 31) return 1; else
+					if (_tRs_ == reg) return 2; else
+					if (reg == 31) return 3;
 					break;
 			}
 			break;
@@ -187,7 +208,7 @@ int psxTestLoadDelay(int reg, u32 tmp) {
 			break;
 
 		case 0x10: // COP0
-			switch (_tFunct_) {
+			switch (_tRs_) {
 				case 0x00: // MFC0
 					if (_tRt_ == reg) return 3;
 					break;
@@ -278,6 +299,14 @@ void psxDelayTest(int reg, u32 bpc) {
 __inline void doBranch(u32 tar) {
 	u32 *code;
 	u32 tmp;
+	u32 slotnext;
+
+	if (delayPendingReg >= 0) {
+		// we are the target instruction of a delayed load: its result
+		// becomes visible from our delay slot on
+		psxRegs.GPR.r[delayPendingReg] = delayPendingVal;
+		delayPendingReg = -1;
+	}
 
 	branch2 = branch = 1;
 	branchPC = tar;
@@ -312,9 +341,7 @@ __inline void doBranch(u32 tar) {
 					break;
 			}
 			break;
-		case 0x32: // LWC2
-			psxDelayTest(_Rt_, branchPC);
-			return;
+		// LWC2 loads a COP2 register, not a GPR: no GPR load delay test
 		default:
 			if (tmp >= 0x20 && tmp <= 0x26) { // LB/LH/LWL/LW/LBU/LHU/LWR
 				psxDelayTest(_Rt_, branchPC);
@@ -323,10 +350,15 @@ __inline void doBranch(u32 tar) {
 			break;
 	}
 
+	slotnext = psxRegs.pc;
 	psxBSC[psxRegs.code >> 26]();
 
 	branch = 0;
-	psxRegs.pc = branchPC;
+	// If the delay slot instruction raised an exception (SYSCALL, software
+	// interrupt from MTC0...) psxRegs.pc now points at the exception vector:
+	// don't overwrite it with the branch target.
+	if (psxRegs.pc == slotnext)
+		psxRegs.pc = branchPC;
 
 	psxBranchTest();
 }
@@ -363,16 +395,29 @@ void psxSLTU() 	{ if (!_Rd_) return; _rRd_ = _u32(_rRs_) < _u32(_rRt_); }	// Rd 
 * Format:  OP rs, rt                                     *
 *********************************************************/
 void psxDIV() {
-	if (_i32(_rRt_) != 0) {
-		_i32(_rLo_) = _i32(_rRs_) / _i32(_rRt_);
-		_i32(_rHi_) = _i32(_rRs_) % _i32(_rRt_);
+	s32 rs = _i32(_rRs_), rt = _i32(_rRt_);
+	if (rt == 0) {
+		// R3000A: HI = rs, LO = -1 (rs >= 0) or 1 (rs < 0)
+		_i32(_rHi_) = rs;
+		_i32(_rLo_) = (rs >= 0) ? -1 : 1;
+	} else if (rs == (s32)0x80000000 && rt == -1) {
+		_u32(_rLo_) = 0x80000000;
+		_u32(_rHi_) = 0;
+	} else {
+		_i32(_rLo_) = rs / rt;
+		_i32(_rHi_) = rs % rt;
 	}
 }
 
 void psxDIVU() {
-	if (_rRt_ != 0) {
-		_rLo_ = _rRs_ / _rRt_;
-		_rHi_ = _rRs_ % _rRt_;
+	u32 rs = _u32(_rRs_), rt = _u32(_rRt_);
+	if (rt == 0) {
+		// R3000A: HI = rs, LO = 0xffffffff
+		_u32(_rHi_) = rs;
+		_u32(_rLo_) = 0xffffffff;
+	} else {
+		_u32(_rLo_) = rs / rt;
+		_u32(_rHi_) = rs % rt;
 	}
 }
 
@@ -395,7 +440,9 @@ void psxMULTU() {
 * Format:  OP rs, offset                                 *
 *********************************************************/
 #define RepZBranchi32(op)      if(_i32(_rRs_) op 0) doBranch(_BranchTarget_);
-#define RepZBranchLinki32(op)  if(_i32(_rRs_) op 0) { _SetLink(31); doBranch(_BranchTarget_); }
+/* BGEZAL/BLTZAL always write $ra, whether the branch is taken or not
+ * (the condition is evaluated first in case rs is $ra) */
+#define RepZBranchLinki32(op)  { int _cond = (_i32(_rRs_) op 0); _SetLink(31); if (_cond) doBranch(_BranchTarget_); }
 
 void psxBGEZ()   { RepZBranchi32(>=) }      // Branch if Rs >= 0
 void psxBGEZAL() { RepZBranchLinki32(>=) }  // Branch if Rs >= 0 and link
@@ -416,9 +463,10 @@ void psxSRL() { if (!_Rd_) return; _u32(_rRd_) = _u32(_rRt_) >> _Sa_; } // Rd = 
 * Shift arithmetic with variant register shift           *
 * Format:  OP rd, rt, rs                                 *
 *********************************************************/
-void psxSLLV() { if (!_Rd_) return; _u32(_rRd_) = _u32(_rRt_) << _u32(_rRs_); } // Rd = Rt << rs
-void psxSRAV() { if (!_Rd_) return; _i32(_rRd_) = _i32(_rRt_) >> _u32(_rRs_); } // Rd = Rt >> rs (arithmetic)
-void psxSRLV() { if (!_Rd_) return; _u32(_rRd_) = _u32(_rRt_) >> _u32(_rRs_); } // Rd = Rt >> rs (logical)
+// only the low 5 bits of rs are used as shift amount
+void psxSLLV() { if (!_Rd_) return; _u32(_rRd_) = _u32(_rRt_) << (_u32(_rRs_) & 0x1f); } // Rd = Rt << rs
+void psxSRAV() { if (!_Rd_) return; _i32(_rRd_) = _i32(_rRt_) >> (_u32(_rRs_) & 0x1f); } // Rd = Rt >> rs (arithmetic)
+void psxSRLV() { if (!_Rd_) return; _u32(_rRd_) = _u32(_rRt_) >> (_u32(_rRs_) & 0x1f); } // Rd = Rt >> rs (logical)
 
 /*********************************************************
 * Load higher 16 bits of the first word in GPR with imm  *
@@ -457,6 +505,8 @@ void psxRFE() {
 //	SysPrintf("psxRFE\n");
 	psxRegs.CP0.n.Status = (psxRegs.CP0.n.Status & 0xfffffff0) |
 						  ((psxRegs.CP0.n.Status & 0x3c) >> 2);
+	// interrupts may be enabled again: re-check pending IRQs
+	psxRegs.interrupt |= 0x80000000;
 }
 
 /*********************************************************
@@ -638,7 +688,7 @@ void psxTestSWInts() {
 	// tell me if it works ok or not (linuzappz)
 	if (psxRegs.CP0.n.Cause & psxRegs.CP0.n.Status & 0x0300 &&
 		psxRegs.CP0.n.Status & 0x1) {
-		psxException(psxRegs.CP0.n.Cause, branch);
+		psxException(psxRegs.CP0.n.Cause & 0x0300, branch); // ExcCode 0 (interrupt)
 	}
 }
 
@@ -652,7 +702,8 @@ __inline void MTC0(int reg, u32 val) {
 			break;
 
 		case 13: // Cause
-			psxRegs.CP0.n.Cause = val & ~(0xfc00);
+			// only the software interrupt bits (8-9) are writable
+			psxRegs.CP0.n.Cause = (psxRegs.CP0.n.Cause & ~0x0300) | (val & 0x0300);
 			psxTestSWInts();
 			break;
 

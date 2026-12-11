@@ -133,25 +133,28 @@ static s32 USB2Storage_Initialize()
 
 	if (fixed_buffer == NULL)
 		fixed_buffer = __lwp_heap_allocate(&usb2_heap, USB2_BUFFER);
+	if (fixed_buffer == NULL)
+		return IPC_ENOMEM;
 
 	inited = true;
 	return 0;
 }
 
+/* IOS file descriptors start at 0: only a negative one is "not open" */
 static s32 USB2Storage_Open(int verbose)
 {
 	s32 ret = USB_OK;
-	u32 size = 0;
+	s32 size = 0;
 
-	if(__usb2fd > 0)
-		return 0;
+	if(__usb2fd >= 0)
+		return 1;
 
 	if(USB2Storage_Initialize() < 0)
 		return -1;
 
 	LWP_MutexLock(usb2_mutex);
 
-	if (__usb2fd <= 0)
+	if (__usb2fd < 0)
 	{
 		char *devicepath = iosAlloc(hId, UMS_MAXPATH);
 		if (devicepath == NULL)
@@ -160,13 +163,17 @@ static s32 USB2Storage_Open(int verbose)
 			return IPC_ENOMEM;
 		}
 
-		snprintf(devicepath, USB_MAXPATH, "/dev/usb2");
+		snprintf(devicepath, UMS_MAXPATH, "/dev/usb2");
 		__usb2fd = IOS_Open(devicepath, 0);
 		iosFree(hId, devicepath);
 	}
 
-	if(__usb2fd <= 0)
+	if(__usb2fd < 0)
+	{
+		__usb2fd = -1;
+		LWP_MutexUnlock(usb2_mutex);
 		return -1;
+	}
 
 	if (verbose)
 		ret = IOS_IoctlvFormat(hId, __usb2fd, USB_IOCTL_UMS_SET_VERBOSE, ":");
@@ -180,28 +187,47 @@ static s32 USB2Storage_Open(int verbose)
 				&sector_size);
 	debug_printf("usb2 GET_CAPACITY: %d\n", size);
 
-	if (size == 0)
+	// a device we can't size can't be used: close it again
+	if (ret < 0 || size <= 0 || sector_size == 0 || sector_size > USB2_BUFFER)
+	{
+		IOS_Close(__usb2fd);
+		__usb2fd = -1;
 		ret = -2012;
+	}
 	else
 		ret = 1;
 
+	LWP_MutexUnlock(usb2_mutex);
 	return ret;
 }
 
 static void USB2Storage_Close()
 {
-	if(__usb2fd <= 0)
+	if(__usb2fd < 0)
 		return;
 
 	IOS_Close(__usb2fd);
 	__usb2fd = -1;
 }
 
+/* MEM2 (0x90000000-0x93FFFFFF, cached or not) */
 static inline int is_MEM2_buffer(const void *buffer)
 {
 	u32 high_addr = ((u32) buffer) >> 24;
-	return (high_addr == 0x90) || (high_addr == 0xD0);
+	return (high_addr >= 0x90 && high_addr <= 0x93) ||
+	       (high_addr >= 0xD0 && high_addr <= 0xD3);
 }
+
+/* IOS can DMA straight into a buffer only if it's in MEM2 and on a
+ * 32-byte cache line boundary; anything else goes through fixed_buffer */
+static inline int is_DMA_buffer(const void *buffer)
+{
+	return is_MEM2_buffer(buffer) && ((((u32) buffer) & 31) == 0);
+}
+
+/* __io_usbstorage is a const object in libogc and is never written to;
+ * USB2Enable picks which interface USB2GetInterface() hands out. */
+static const DISC_INTERFACE *usb_active = NULL;
 
 void USB2Enable(bool enable)
 {
@@ -213,29 +239,32 @@ void USB2Enable(bool enable)
 
 	if(!enable)
 	{
-		memcpy(&__io_usbstorage, &__io_usb1storage, sizeof(DISC_INTERFACE));
+		usb_active = &__io_usb1storage;
 	}
 	else
 	{
 		USB2Storage_Initialize();
-		memcpy(&__io_usbstorage, &__io_usb2storage, sizeof(DISC_INTERFACE));
+		usb_active = &__io_usb2storage;
 	}
+}
+
+const DISC_INTERFACE* USB2GetInterface(void)
+{
+	return usb_active ? usb_active : &__io_usbstorage;
 }
 
 static bool __usb2storage_Startup(void)
 {
-	if(__usb2fd > 0)
+	if(__usb2fd >= 0)
 		return true;
 
-	USB2Storage_Open(0);
-
-	if(__usb2fd > 0)
+	if(USB2Storage_Open(0) > 0)
 	{
 		currentMode = 2;
 		return true;
 	}
 
-	if(__io_usb1storage.startup())
+	if(__io_usb1storage.startup && __io_usb1storage.startup())
 	{
 		currentMode = 1;
 		return true;
@@ -251,20 +280,25 @@ static bool __usb2storage_IsInserted(void)
 	if(usb2_mutex == LWP_MUTEX_NULL)
 		return false;
 
-	if (__usb2fd > 0)
+	if (__usb2fd >= 0)
 	{
 		LWP_MutexLock(usb2_mutex);
 		int retval = IOS_IoctlvFormat(hId, __usb2fd, USB_IOCTL_UMS_IS_INSERTED, ":");
 		LWP_MutexUnlock(usb2_mutex);
-		debug_printf("isinserted usb2 retval: %d  ret: %d\n",retval,ret);
+		debug_printf("isinserted usb2 retval: %d\n",retval);
 
 		if (retval > 0)
 			return true;
 	}
 
-	if (__io_usb1storage.isInserted() > 0)
+	if (__io_usb1storage.isInserted && __io_usb1storage.isInserted() > 0)
 	{
-		debug_printf("isinserted usb1 retval: %d\n",retval);
+		// the device is only reachable through USB1: switch to it
+		LWP_MutexLock(usb2_mutex);
+		USB2Storage_Close();
+		LWP_MutexUnlock(usb2_mutex);
+		currentMode = 1;
+		debug_printf("isinserted usb1\n");
 		return true;
 	}
 	return false;
@@ -279,30 +313,32 @@ static bool __usb2storage_ReadSectors(u32 sector, u32 numSectors, void *buffer)
 	if (currentMode == 1)
 		return __io_usb1storage.readSectors(sector, numSectors, buffer);
 
-	if (__usb2fd < 1 || usb2_mutex == LWP_MUTEX_NULL)
+	if (__usb2fd < 0 || usb2_mutex == LWP_MUTEX_NULL ||
+	    sector_size == 0 || sector_size > USB2_BUFFER || fixed_buffer == NULL)
 		return false;
 
 	LWP_MutexLock(usb2_mutex);
 
 	while (numSectors > 0)
 	{
-		if (numSectors * sector_size > USB2_BUFFER)
+		if (numSectors > USB2_BUFFER / sector_size)
 			sectors = USB2_BUFFER / sector_size;
 		else
 			sectors = numSectors;
 
-		if (!is_MEM2_buffer(dest)) //libfat is not providing us good buffers :-(
+		if (!is_DMA_buffer(dest)) //libfat is not providing us good buffers :-(
 		{
 			ret = IOS_IoctlvFormat(hId, __usb2fd, USB_IOCTL_UMS_READ_SECTORS, "ii:d",
 					sector, sectors, fixed_buffer, sector_size * sectors);
-			memcpy(dest, fixed_buffer, sector_size * sectors);
+			if (ret >= 1)
+				memcpy(dest, fixed_buffer, sector_size * sectors);
 		}
 		else
 			ret = IOS_IoctlvFormat(hId, __usb2fd, USB_IOCTL_UMS_READ_SECTORS, "ii:d",
 					sector, sectors, dest, sector_size * sectors);
 
-		dest += sector_size * sectors;
 		if (ret < 1) break;
+		dest += sector_size * sectors;
 
 		sector += sectors;
 		numSectors -= sectors;
@@ -322,20 +358,21 @@ static bool __usb2storage_WriteSectors(u32 sector, u32 numSectors, const void *b
 	if (currentMode == 1)
 		return __io_usb1storage.writeSectors(sector, numSectors, buffer);
 
-	if (__usb2fd < 1 || usb2_mutex == LWP_MUTEX_NULL)
+	if (__usb2fd < 0 || usb2_mutex == LWP_MUTEX_NULL ||
+	    sector_size == 0 || sector_size > USB2_BUFFER || fixed_buffer == NULL)
 		return false;
 
 	LWP_MutexLock(usb2_mutex);
 	while (numSectors > 0 && ret > 0)
 	{
-		if (numSectors * sector_size > USB2_BUFFER)
+		if (numSectors > USB2_BUFFER / sector_size)
 			sectors = USB2_BUFFER / sector_size;
 		else
 			sectors = numSectors;
 
 		numSectors -= sectors;
 
-		if (!is_MEM2_buffer(dest)) // libfat is not providing us good buffers :-(
+		if (!is_DMA_buffer(dest)) // libfat is not providing us good buffers :-(
 		{
 			memcpy(fixed_buffer, dest, sector_size * sectors);
 			ret = IOS_IoctlvFormat(hId, __usb2fd, USB_IOCTL_UMS_WRITE_SECTORS,

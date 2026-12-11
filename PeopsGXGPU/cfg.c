@@ -57,35 +57,43 @@ char * pConfigFile=NULL;
   if (*p != '\n') var = (float)atof(p); \
  }
 
-#define SetValue(name, var) \
- p = strstr(pB, name); \
- if (p != NULL) { \
-  p+=strlen(name); \
-  while ((*p == ' ') || (*p == '=')) p++; \
-  if (*p != '\n') { \
-   len = sprintf(t1, "%d", var); \
-   strncpy(p, t1, len); \
-   if (p[len] != ' ' && p[len] != '\n' && p[len] != 0) p[len] = ' '; \
-  } \
- } \
- else { \
-  size+=sprintf(pB+size, "%s = %d\n", name, var); \
+/* Sets "name = value" in the config text pB (size bytes used, cap
+ * allocated): replaces an existing value, growing or shrinking the text,
+ * or appends a new line. Never writes past cap. */
+static void CfgSetString(char *pB, int *size, int cap, const char *name, const char *val)
+{
+ char *p = strstr(pB, name);
+ int vlen = strlen(val);
+ if (p != NULL) {
+  char *e;
+  int olen, tail;
+  p += strlen(name);
+  while ((*p == ' ') || (*p == '=')) p++;
+  e = p;
+  while (*e && *e != ' ' && *e != '\n' && *e != '\r') e++;
+  olen = e - p;
+  tail = *size - (e - pB);
+  if (tail < 0) tail = 0;
+  if (*size + vlen - olen >= cap) return;              // no room: keep old
+  memmove(p + vlen, e, tail);
+  memcpy(p, val, vlen);
+  *size += vlen - olen;
+  pB[*size] = 0;
  }
+ else {
+  int n = snprintf(pB + *size, cap - *size, "%s = %s\n", name, val);
+  if (n > 0 && *size + n < cap) *size += n;
+  else pB[*size] = 0;
+ }
+}
+
+#define SetValue(name, var) \
+ snprintf(t1, sizeof(t1), "%d", (int)(var)); \
+ CfgSetString(pB, &size, cap, name, t1);
 
 #define SetFloatValue(name, var) \
- p = strstr(pB, name); \
- if (p != NULL) { \
-  p+=strlen(name); \
-  while ((*p == ' ') || (*p == '=')) p++; \
-  if (*p != '\n') { \
-   len = sprintf(t1, "%.1f", (float)var); \
-   strncpy(p, t1, len); \
-   if (p[len] != ' ' && p[len] != '\n' && p[len] != 0) p[len] = ' '; \
-  } \
- } \
- else { \
-  size+=sprintf(pB+size, "%s = %.1f\n", name, (float)var); \
- }
+ snprintf(t1, sizeof(t1), "%.1f", (float)(var)); \
+ CfgSetString(pB, &size, cap, name, t1);
 
 /////////////////////////////////////////////////////////////////////////////
 
@@ -107,7 +115,10 @@ void ReadConfigFile()
     {
      strcpy(t,"gpuPeopsSoftX.cfg");
      in = fopen(t,"rb");
-     if(!in) sprintf(t,"%s/gpuPeopsSoftX.cfg",getenv("HOME"));
+     if(!in) {
+      if (getenv("HOME") == NULL) return;              // nowhere else to look
+      snprintf(t,sizeof(t),"%s/gpuPeopsSoftX.cfg",getenv("HOME"));
+     }
      else    fclose(in);
     }
    else     fclose(in);
@@ -119,12 +130,15 @@ void ReadConfigFile()
  in = fopen(t,"rb");
  if (!in) return;
 
- pB=(char *)malloc(size);
- memset(pB,0,size);
+ if (size < 0) { fclose(in); return; }
+ pB=(char *)malloc(size + 1);                          // + NUL for strstr
+ if (!pB) { fclose(in); return; }
+ memset(pB,0,size + 1);
 
  //len = 
  fread(pB, 1, size, in);
  fclose(in);
+ pB[size] = 0;
 
  GetValue("ResX", iResX);
  if(iResX<20) iResX=20;
@@ -145,8 +159,8 @@ void ReadConfigFile()
  if(iShowFPS>1) iShowFPS=1;
 
  GetValue("SSSPSXLimit", bSSSPSXLimit);
- if(iShowFPS<0) iShowFPS=0;
- if(iShowFPS>1) iShowFPS=1;
+ if(bSSSPSXLimit<0) bSSSPSXLimit=0;
+ if(bSSSPSXLimit>1) bSSSPSXLimit=1;
 
  GetValue("UseFrameLimit", UseFrameLimit);
  if(UseFrameLimit<0) UseFrameLimit=0;
@@ -184,19 +198,23 @@ void ExecCfg(char *arg) {
 
 	strcpy(cfg, "./cfgPeopsSoft");
 	if (stat(cfg, &buf) != -1) {
-		sprintf(cfg, "%s %s", cfg, arg);
+		strncat(cfg, " ", sizeof(cfg) - strlen(cfg) - 1);
+		strncat(cfg, arg, sizeof(cfg) - strlen(cfg) - 1);
 		system(cfg); return;
 	}
 
 	strcpy(cfg, "./cfg/cfgPeopsSoft");
 	if (stat(cfg, &buf) != -1) {
-		sprintf(cfg, "%s %s", cfg, arg);
+		strncat(cfg, " ", sizeof(cfg) - strlen(cfg) - 1);
+		strncat(cfg, arg, sizeof(cfg) - strlen(cfg) - 1);
 		system(cfg); return;
 	}
 
-	sprintf(cfg, "%s/cfgPeopsSoft", getenv("HOME"));
+	if (getenv("HOME") == NULL) return;
+	snprintf(cfg, sizeof(cfg), "%s/cfgPeopsSoft", getenv("HOME"));
 	if (stat(cfg, &buf) != -1) {
-		sprintf(cfg, "%s %s", cfg, arg);
+		strncat(cfg, " ", sizeof(cfg) - strlen(cfg) - 1);
+		strncat(cfg, arg, sizeof(cfg) - strlen(cfg) - 1);
 		system(cfg); return;
 	}
 
@@ -260,7 +278,7 @@ void WriteConfig(void) {
 
  struct stat buf;
  FILE *out;char t[256];int len, size;
- char * pB, * p; char t1[8];
+ char * pB; char t1[32]; int cap;
 
  if(pConfigFile)
       strcpy(t,pConfigFile);
@@ -272,7 +290,10 @@ void WriteConfig(void) {
     {
      strcpy(t,"gpuPeopsSoftX.cfg");
      out = fopen(t,"rb");
-     if(!out) sprintf(t,"%s/gpuPeopsSoftX.cfg",getenv("HOME"));
+     if(!out) {
+      if (getenv("HOME") == NULL) return;              // nowhere to write
+      snprintf(t,sizeof(t),"%s/gpuPeopsSoftX.cfg",getenv("HOME"));
+     }
      else     fclose(out);
     }
    else     fclose(out);
@@ -297,15 +318,20 @@ void WriteConfig(void) {
   bSSSPSXLimit=FALSE;
 
   size = 0;
-  pB=(char *)malloc(4096);
-  memset(pB,0,4096);
+  cap = 4096;
+  pB=(char *)malloc(cap);
+  if (!pB) return;
+  memset(pB,0,cap);
  }
  else {
-  pB=(char *)malloc(size+4096);
-  memset(pB,0,size+4096);
+  cap = size+4096;
+  pB=(char *)malloc(cap);
+  if (!pB) { fclose(out); return; }
+  memset(pB,0,cap);
 
   len = fread(pB, 1, size, out);
   fclose(out);
+  if (len >= 0 && len < size) size = len;               // short read
  }
 
  SetValue("ResX", iResX);

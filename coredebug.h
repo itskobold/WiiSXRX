@@ -26,6 +26,7 @@
 #define __CORE_DEBUG_H__
 
 #include <gctypes.h>
+#include <gcbool.h>
 #include <stdint.h>
 
 extern char *disRNameCP0[];

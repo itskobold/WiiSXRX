@@ -86,6 +86,9 @@ int psxMemInit() {
 	for (i=0; i<0x01; i++) psxMemRLUT[i + 0x1f80] = (u8*)&psxH[i << 16];
 
 	for (i=0; i<0x08; i++) psxMemRLUT[i + 0xbfc0] = (u8*)&psxR[i << 16];
+	// BIOS ROM is also visible through the KUSEG and KSEG0 mirrors
+	memcpy(psxMemRLUT + 0x1fc0, psxMemRLUT + 0xbfc0, 0x08 * sizeof(void*));
+	memcpy(psxMemRLUT + 0x9fc0, psxMemRLUT + 0xbfc0, 0x08 * sizeof(void*));
 
 // MemW
 	for (i=0; i<0x80; i++) psxMemWLUT[i + 0x0000] = (u8*)&psxM[(i & 0x1f) << 16];
@@ -99,9 +102,49 @@ int psxMemInit() {
 	return 0;
 }
 
+static int writeok=1;
+
+static void psxMemRestoreRamWLUT() {
+	int i;
+	for (i=0; i<0x80; i++) psxMemWLUT[i + 0x0000] = (u8*)&psxM[(i & 0x1f) << 16];
+	memcpy(psxMemWLUT + 0x8000, psxMemWLUT, 0x80 * sizeof(void*));
+	memcpy(psxMemWLUT + 0xa000, psxMemWLUT, 0x80 * sizeof(void*));
+}
+
+/* Returns non-zero if the address is in PSX RAM (or one of its mirrors),
+ * i.e. memory that may contain recompiled code. */
+static inline int psxMemIsRam(u32 mem) {
+	u32 t = mem >> 16;
+	return (t < 0x0080) || (t >= 0x8000 && t < 0x8080) || (t >= 0xa000 && t < 0xa080);
+}
+
+static u32 psxMemAvailPtr(const u8 *p, int write) {
+	const u8 *m = (const u8 *)psxM;
+	const u8 *pp = (const u8 *)psxP;
+	const u8 *ph = (const u8 *)psxH;
+	const u8 *r = (const u8 *)psxR;
+	if (p == NULL) return 0;
+	if (p >= m && p < m + 0x200000) return (u32)(m + 0x200000 - p);
+	if (pp && p >= pp && p < pp + 0x10000) return (u32)(pp + 0x10000 - p);
+	if (ph && p >= ph && p < ph + 0x10000) return (u32)(ph + 0x10000 - p);
+	if (!write && p >= r && p < r + 0x80000) return (u32)(r + 0x80000 - p);
+	return 0;
+}
+
+u32 psxMemAvail(u32 mem) {
+	return psxMemAvailPtr(PSXM(mem), 0);
+}
+
+u32 psxMemAvailW(u32 mem) {
+	return psxMemAvailPtr(PSXM(mem), 1);
+}
+
 void psxMemReset() {
   //printf("BIOS file %s\n",biosFile->name);
   int temp;
+	// Drop any cache-isolation state left over from the previous session
+	writeok = 1;
+	psxMemRestoreRamWLUT();
 	memset(psxM, 0, 0x00200000);
 	memset(psxP, 0, 0x00010000);
   memset(psxR, 0, 0x80000);
@@ -135,13 +178,13 @@ void psxMemShutdown() {
 	free(psxMemWLUT);*/
 }
 
-static int writeok=1;
-
 u8 psxMemRead8(u32 mem) {
 	u32 t;
 
 	t = mem >> 16;
-	if (t == 0x1f80) {
+	if (t == 0x1f80 || t == 0x9f80 || t == 0xbf80) {
+		// scratchpad / hardware I/O, including the KSEG0/KSEG1 mirrors
+		mem = 0x1f800000 | (mem & 0xffff);
 		if (mem < 0x1f801000)
 			return psxHu8(mem);
 		else
@@ -163,7 +206,9 @@ u16 psxMemRead16(u32 mem) {
 	u32 t;
 
 	t = mem >> 16;
-	if (t == 0x1f80) {
+	if (t == 0x1f80 || t == 0x9f80 || t == 0xbf80) {
+		// scratchpad / hardware I/O, including the KSEG0/KSEG1 mirrors
+		mem = 0x1f800000 | (mem & 0xffff);
 		if (mem < 0x1f801000)
 			return psxHu16(mem);
 		else
@@ -185,7 +230,9 @@ u32 psxMemRead32(u32 mem) {
 	u32 t;
 
 	t = mem >> 16;
-	if (t == 0x1f80) {
+	if (t == 0x1f80 || t == 0x9f80 || t == 0xbf80) {
+		// scratchpad / hardware I/O, including the KSEG0/KSEG1 mirrors
+		mem = 0x1f800000 | (mem & 0xffff);
 		if (mem < 0x1f801000)
 			return psxHu32(mem);
 		else
@@ -207,7 +254,9 @@ void psxMemWrite8(u32 mem, u8 value) {
 	u32 t;
 
 	t = mem >> 16;
-	if (t == 0x1f80) {
+	if (t == 0x1f80 || t == 0x9f80 || t == 0xbf80) {
+		// scratchpad / hardware I/O, including the KSEG0/KSEG1 mirrors
+		mem = 0x1f800000 | (mem & 0xffff);
 		if (mem < 0x1f801000)
 			psxHu8(mem) = value;
 		else
@@ -217,7 +266,7 @@ void psxMemWrite8(u32 mem, u8 value) {
 		if (p != NULL) {
 			*(u8  *)(p + (mem & 0xffff)) = value;
 #ifdef PSXREC
-			psxCpu->Clear((mem&(~3)), 1);
+			if (psxMemIsRam(mem)) psxCpu->Clear((mem&(~3)), 1);
 #endif
 		} else {
 #ifdef PSXMEM_LOG
@@ -231,7 +280,9 @@ void psxMemWrite16(u32 mem, u16 value) {
 	u32 t;
 
 	t = mem >> 16;
-	if (t == 0x1f80) {
+	if (t == 0x1f80 || t == 0x9f80 || t == 0xbf80) {
+		// scratchpad / hardware I/O, including the KSEG0/KSEG1 mirrors
+		mem = 0x1f800000 | (mem & 0xffff);
 		if (mem < 0x1f801000)
 			psxHu16ref(mem) = SWAPu16(value);
 		else
@@ -241,7 +292,7 @@ void psxMemWrite16(u32 mem, u16 value) {
 		if (p != NULL) {
 			*(u16 *)(p + (mem & 0xffff)) = SWAPu16(value);
 #ifdef PSXREC
-			psxCpu->Clear((mem&(~1)), 1);
+			if (psxMemIsRam(mem)) psxCpu->Clear((mem&(~3)), 1);
 #endif
 		} else {
 #ifdef PSXMEM_LOG
@@ -256,7 +307,9 @@ void psxMemWrite32(u32 mem, u32 value) {
 
 //	if ((mem&0x1fffff) == 0x71E18 || value == 0x48088800) SysPrintf("t2fix!!\n");
 	t = mem >> 16;
-	if (t == 0x1f80) {
+	if (t == 0x1f80 || t == 0x9f80 || t == 0xbf80) {
+		// scratchpad / hardware I/O, including the KSEG0/KSEG1 mirrors
+		mem = 0x1f800000 | (mem & 0xffff);
 		if (mem < 0x1f801000)
 			psxHu32ref(mem) = SWAPu32(value);
 		else
@@ -266,21 +319,19 @@ void psxMemWrite32(u32 mem, u32 value) {
 		if (p != NULL) {
 			*(u32 *)(p + (mem & 0xffff)) = SWAPu32(value);
 #ifdef PSXREC
-			psxCpu->Clear(mem, 1);
+			if (psxMemIsRam(mem)) psxCpu->Clear((mem&(~3)), 1);
 #endif
 		} else {
 			if (mem != 0xfffe0130) {
 #ifdef PSXREC
-				if (!writeok)
-					psxCpu->Clear(mem, 1);
+				if (!writeok && psxMemIsRam(mem))
+					psxCpu->Clear((mem&(~3)), 1);
 #endif
 
 #ifdef PSXMEM_LOG
 				if (writeok) { PSXMEM_LOG("err sw %8.8lx\n", mem); }
 #endif
 			} else {
-				int i;
-
 				switch (value) {
 					case 0x800: case 0x804:
 						if (writeok == 0) break;
@@ -292,9 +343,7 @@ void psxMemWrite32(u32 mem, u32 value) {
 					case 0x1e988:
 						if (writeok == 1) break;
 						writeok = 1;
-						for (i=0; i<0x80; i++) psxMemWLUT[i + 0x0000] = (void*)&psxM[(i & 0x1f) << 16];
-						memcpy(psxMemWLUT + 0x8000, psxMemWLUT, 0x80 * sizeof(void*));
-						memcpy(psxMemWLUT + 0xa000, psxMemWLUT, 0x80 * sizeof(void*));
+						psxMemRestoreRamWLUT();
 						break;
 					default:
 #ifdef PSXMEM_LOG
@@ -311,9 +360,11 @@ void *psxMemPointer(u32 mem) {
 	u32 t;
 
 	t = mem >> 16;
-	if (t == 0x1f80) {
+	if (t == 0x1f80 || t == 0x9f80 || t == 0xbf80) {
+		// scratchpad / hardware I/O, including the KSEG0/KSEG1 mirrors
+		mem = 0x1f800000 | (mem & 0xffff);
 		if (mem < 0x1f801000)
-			return (void *)&psxH[mem];
+			return (void *)&psxH[mem & 0xffff];
 		else
 			return NULL;
 	} else {

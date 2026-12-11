@@ -221,7 +221,7 @@ extern PSXDisplay_t   PreviousPSXDisplay;
 extern BOOL           bSkipNextFrame;
 extern long           lGPUstatusRet;
 extern long           drawingLines;
-extern unsigned char  * psxVSecure;
+extern unsigned char  psxVSecure[];
 extern unsigned char  * psxVub;
 extern signed char    * psxVsb;
 extern unsigned short * psxVuw;

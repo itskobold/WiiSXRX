@@ -47,6 +47,7 @@
 extern PadDataS lastport1;
 extern PadDataS lastport2;
 static int pad_initialized = 0;
+static int lastControllerType[2] = { -1, -1 };	// menu setting last applied to each port
 
 static struct
 {
@@ -71,7 +72,7 @@ static struct
 } global;
 
 extern void SysPrintf(char *fmt, ...);
-extern int stop;
+extern volatile int stop;
 
 /* Controller type, later do this by a Variable in the GUI */
 //extern char controllerType = 0; // 0 = standard, 1 = analog (analog fails on old games)
@@ -86,15 +87,25 @@ extern virtualControllers_t virtualControllers[2];
 
 void assign_controller(int wv, controller_t* type, int wp);
 
-static void PADsetMode (const int pad, const int mode)	//mode = 0 (digital) or 1 (analog)
+static void PADsetMode (const int pad, int mode)	//mode = 0 (digital) or 1 (analog)
 {
 	static const u8 padID[] = { 0x41, 0x73, 0x41, 0x79 };
+	mode = mode ? 1 : 0;	// the game may send any byte here
 	global.padMode1[pad] = mode;
 	global.padVib0[pad] = 0;
 	global.padVib1[pad] = 0;
 	global.padVibF[pad][0] = 0;
 	global.padVibF[pad][1] = 0;
-	global.padID[pad] = padID[global.padMode2[pad] * 2 + mode];
+	global.padID[pad] = padID[(global.padMode2[pad] ? 2 : 0) + mode];
+}
+
+// Pad is connected and has a driver to talk to
+static int PadUsable (const int pad)
+{
+	return virtualControllers[pad].inUse &&
+	       virtualControllers[pad].control != NULL &&
+	       virtualControllers[pad].number >= 0 &&
+	       virtualControllers[pad].number < 4;
 }
 
 static void UpdateState (const int pad) //Note: pad = 0 or 1
@@ -107,7 +118,7 @@ static void UpdateState (const int pad) //Note: pad = 0 or 1
 	int Control = pad;
 #if defined(WII) && !defined(NO_BT)
 	//Need to switch between Classic and WiimoteNunchuck if user swapped extensions
-	if (padType[virtualControllers[Control].number] == PADTYPE_WII)
+	if (PadUsable(Control) && padType[Control] == PADTYPE_WII)
 	{
 		if (virtualControllers[Control].control != &controller_WiiUPro &&
 			virtualControllers[Control].control != &controller_WiiUGamepad)
@@ -124,10 +135,15 @@ static void UpdateState (const int pad) //Note: pad = 0 or 1
 	}
 #endif
 
-	if (global.padMode1[pad] != controllerType)
+	// Apply the menu setting only when the user changed it, so a mode the
+	// game picked with command 0x44 (and its rumble mapping) is kept
+	if (lastControllerType[pad] != controllerType)
+	{
+		lastControllerType[pad] = controllerType;
 		PADsetMode( pad, controllerType == CONTROLLERTYPE_ANALOG ? 1 : 0);
+	}
 
-	if(virtualControllers[Control].inUse)
+	if(PadUsable(Control))
 	{
 		if(DO_CONTROL(Control, GetKeys, (BUTTONS*)&PAD_Data, virtualControllers[Control].config))
 			stop = 1;
@@ -154,17 +170,15 @@ static void UpdateState (const int pad) //Note: pad = 0 or 1
 		lastport2.buttonStatus = global.padStat[pad];
 	}
 	
-	/* Small Motor */
-	if ((global.padVibF[pad][2] != vib0) )
+	/* Both PS1 motors drive the one physical motor: it runs while either
+	 * is on, and only changes state when that combined state changes */
 	{
+		const int active = (vib0 || vib1);
+		const int was = (global.padVibF[pad][2] || global.padVibF[pad][3]);
 		global.padVibF[pad][2] = vib0;
-		DO_CONTROL(pad, rumble, global.padVibF[pad][0]);
-	}
-	/* Big Motor */
-	if ((global.padVibF[pad][3] != vib1) )
-	{
 		global.padVibF[pad][3] = vib1;
-		DO_CONTROL(pad, rumble, global.padVibF[pad][1]);
+		if (active != was && PadUsable(pad))
+			DO_CONTROL(pad, rumble, active);
 	}
 }
 
@@ -177,8 +191,14 @@ long SSS_PADopen (void *p)
 		memset( &lastport2, 0, sizeof(lastport2) ) ;
 		global.padStat[0] = 0xffff;
 		global.padStat[1] = 0xffff;
+		// sticks centred, no buttons held until the first poll
+		lastport1.leftJoyX = lastport1.leftJoyY = lastport1.rightJoyX = lastport1.rightJoyY = 128;
+		lastport2.leftJoyX = lastport2.leftJoyY = lastport2.rightJoyX = lastport2.rightJoyY = 128;
+		lastport1.buttonStatus = lastport2.buttonStatus = 0xffff;
 		PADsetMode (0, controllerType == CONTROLLERTYPE_ANALOG ? 1 : 0);  //port 0, analog
 		PADsetMode (1, controllerType == CONTROLLERTYPE_ANALOG ? 1 : 0);  //port 1, analog
+		lastControllerType[0] = lastControllerType[1] = controllerType;
+		pad_initialized = 1;
 	}
 	return 0;
 }
@@ -246,6 +266,9 @@ unsigned char SSS_PADpoll (const unsigned char value)
 {
 	const int pad = global.curPad;
 	const int cur = global.curByte;
+
+	if (pad < 0 || pad > 1)
+		return 0xff;
 
 //Pragma to avoid packing on "buffer" union
 //Not sure if necessary on PPC
@@ -327,6 +350,10 @@ unsigned char SSS_PADpoll (const unsigned char value)
 			global.cmdLen = sizeof (cmd4f);
 			memcpy (buf.b8, cmd4f, sizeof (cmd4f));
 			return 0xf3;
+		default:
+			// unknown command: no reply
+			global.cmdLen = 0;
+			return 0xff;
 		}
 	}
 	switch (global.curCmd)
@@ -395,6 +422,8 @@ unsigned char SSS_PADpoll (const unsigned char value)
 		}
 		break;
 	}
+	if (global.cmdLen > (int)sizeof(buf.b8))
+		global.cmdLen = sizeof(buf.b8);
 	if (cur >= global.cmdLen)
 		return 0;
 	return buf.b8[global.curByte++];
@@ -420,7 +449,7 @@ long SSS_PADreadPort1 (PadDataS* pads)
 		int Control = 0;
 #if defined(WII) && !defined(NO_BT)
 		//Need to switch between Classic and WiimoteNunchuck if user swapped extensions
-		if (padType[virtualControllers[Control].number] == PADTYPE_WII)
+		if (padType[Control] == PADTYPE_WII)
 		{
 			if (virtualControllers[Control].control == &controller_Classic &&
 				!controller_Classic.available[virtualControllers[Control].number] &&
@@ -463,7 +492,7 @@ long SSS_PADreadPort2 (PadDataS* pads)
 		int Control = 1;
 #if defined(WII) && !defined(NO_BT)
 		//Need to switch between Classic and WiimoteNunchuck if user swapped extensions
-		if (padType[virtualControllers[Control].number] == PADTYPE_WII)
+		if (padType[Control] == PADTYPE_WII)
 		{
 			if (virtualControllers[Control].control == &controller_Classic &&
 				!controller_Classic.available[virtualControllers[Control].number] &&

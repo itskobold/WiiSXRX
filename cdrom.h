@@ -89,6 +89,7 @@ cdrStruct cdr;
 void cdrDecodedBufferInterrupt();
 
 void cdrReset();
+void LidInterrupt();
 void cdrInterrupt();
 void cdrReadInterrupt();
 void cdrRepplayInterrupt();

@@ -63,6 +63,18 @@ MenuContext::MenuContext(GXRModeObj *vmode)
 
 MenuContext::~MenuContext()
 {
+	// nothing may keep pointing at the frames once they're gone
+	menu::Focus::getInstance().clearPrimaryFocus();
+	menu::Focus::getInstance().setCurrentFrame(NULL);
+	menu::Cursor::getInstance().setCurrentFrame(NULL);
+	menu::Gui::getInstance().removeFrame(configureButtonsFrame);
+	menu::Gui::getInstance().removeFrame(configureInputFrame);
+	menu::Gui::getInstance().removeFrame(settingsFrame);
+	menu::Gui::getInstance().removeFrame(currentRomFrame);
+	menu::Gui::getInstance().removeFrame(fileBrowserFrame);
+	menu::Gui::getInstance().removeFrame(loadRomFrame);
+	menu::Gui::getInstance().removeFrame(mainFrame);
+
 	delete configureButtonsFrame;
 	delete configureInputFrame;
 	delete settingsFrame;

@@ -26,6 +26,7 @@
 #include <fat.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -33,7 +34,7 @@
 #include <sdcard/gcsd.h>
 
 extern BOOL hasLoadedROM;
-extern int stop;
+extern volatile int stop;
 
 #ifdef HW_RVL
 #define DEVICE_REMOVAL_THREAD
@@ -53,13 +54,14 @@ const DISC_INTERFACE* cardb = &__io_gcsdb;
 #define FRONTSD 1
 #define CARD_A  2
 #define CARD_B  3
+// shared between the main thread and the removal thread
 static lwp_t removalThread = LWP_THREAD_NULL;
-static int rThreadRun = 0;
+static volatile int rThreadRun = 0;
 static int rThreadCreated = 0;
-static char sdMounted  = 0;
-static char sdNeedsUnmount  = 0;
-static char usbMounted = 0;
-static char usbNeedsUnmount = 0;
+static volatile char sdMounted  = 0;
+static volatile char sdNeedsUnmount  = 0;
+static volatile char usbMounted = 0;
+static volatile char usbNeedsUnmount = 0;
 
 fileBrowser_file topLevel_libfat_Default =
 	{ "sd:/wiisxrx/isos", // file name
@@ -112,7 +114,7 @@ fileBrowser_file biosDir_libfat_USB =
 void continueRemovalThread()
 {
 #ifdef DEVICE_REMOVAL_THREAD
-  if(rThreadRun)
+  if(rThreadRun || removalThread == LWP_THREAD_NULL)
 	return;
   rThreadRun = 1;
   LWP_ResumeThread(removalThread);
@@ -122,7 +124,7 @@ void continueRemovalThread()
 void pauseRemovalThread()
 {
 #ifdef DEVICE_REMOVAL_THREAD
-  if(!rThreadRun)
+  if(!rThreadRun || removalThread == LWP_THREAD_NULL)
 	return;
   rThreadRun = 0;
 
@@ -193,7 +195,8 @@ static void *removalCallback (void *arg)
 void InitRemovalThread()
 {
 #ifdef DEVICE_REMOVAL_THREAD
-  LWP_CreateThread (&removalThread, removalCallback, NULL, NULL, 0, 40);
+  if(LWP_CreateThread (&removalThread, removalCallback, NULL, NULL, 0, 40) < 0)
+	removalThread = LWP_THREAD_NULL;   // run without removal detection
   rThreadCreated = 1;
 #endif
 }
@@ -202,32 +205,49 @@ int fileBrowser_libfat_readDir(fileBrowser_file* file, fileBrowser_file** dir){
 
   pauseRemovalThread();
 
+  *dir = NULL;
   DIR* dp = opendir( file->name );
-	if(!dp) return FILE_BROWSER_ERROR;
+	if(!dp) {
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	struct dirent * temp = NULL;
 
 	// Set everything up to read
-	//char filename[MAXPATHLEN];
 	int num_entries = 2, i = 0;
 	*dir = malloc( num_entries * sizeof(fileBrowser_file) );
+	if(!*dir) {
+		closedir(dp);
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	// Read each entry of the directory
-	while( (temp = readdir(dp)) && (temp != NULL) ){
+	while( (temp = readdir(dp)) != NULL ){
+		fileBrowser_file entry;
+		memset(&entry, 0, sizeof(entry));
+		// skip entries whose full path doesn't fit: a cut path names another file
+		int n = snprintf(entry.name, sizeof(entry.name), "%s/%s", file->name, temp->d_name);
+		if(n < 0 || n >= (int)sizeof(entry.name))
+			continue;
+		entry.offset = 0;
+		entry.size	 = 0; //TODO
+		entry.attr	 = (temp->d_type & DT_DIR) ?
+							FILE_BROWSER_ATTR_DIR : 0;
 		// Make sure we have room for this one
 		if(i == num_entries){
+			fileBrowser_file* bigger = realloc( *dir, (num_entries + 1) * sizeof(fileBrowser_file) );
+			if(!bigger) break;   // out of memory: list what we have
+			*dir = bigger;
 			++num_entries;
-			*dir = realloc( *dir, num_entries * sizeof(fileBrowser_file) );
 		}
-		sprintf((*dir)[i].name, "%s/%s", file->name, temp->d_name);
-		(*dir)[i].offset = 0;
-		(*dir)[i].size	 = 0; //TODO
-		(*dir)[i].attr	 = (temp->d_type & DT_DIR) ?
-							FILE_BROWSER_ATTR_DIR : 0;
+		memcpy(&(*dir)[i], &entry, sizeof(entry));
 		++i;
 	}
 
+	closedir(dp);
 	continueRemovalThread();
 
-	return num_entries;
+	return i;
 }
 
 int fileBrowser_libfat_open(fileBrowser_file* file) {
@@ -252,9 +272,17 @@ int fileBrowser_libfat_seekFile(fileBrowser_file* file, unsigned int where, unsi
 int fileBrowser_libfat_readFile(fileBrowser_file* file, void* buffer, unsigned int length){
   pauseRemovalThread();
 	FILE* f = fopen( file->name, "rb" );
-	if(!f) return FILE_BROWSER_ERROR;
+	if(!f) {
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 
-	fseek(f, file->offset, SEEK_SET);
+	// unsigned offset, so files up to 4GB work
+	if(fseeko(f, (off_t)file->offset, SEEK_SET) != 0) {
+		fclose(f);
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 	int bytes_read = fread(buffer, 1, length, f);
 	if(bytes_read > 0) file->offset += bytes_read;
 
@@ -265,16 +293,31 @@ int fileBrowser_libfat_readFile(fileBrowser_file* file, void* buffer, unsigned i
 
 int fileBrowser_libfat_writeFile(fileBrowser_file* file, void* buffer, unsigned int length){
   pauseRemovalThread();
-	FILE* f = fopen( file->name, "wb" );
-	if(!f) return FILE_BROWSER_ERROR;
+	// A write at an offset updates the file in place; "wb" would
+	// truncate it and lose everything before the offset.
+	FILE* f = NULL;
+	if(file->offset > 0)
+		f = fopen( file->name, "r+b" );
+	if(!f)
+		f = fopen( file->name, "wb" );
+	if(!f) {
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 
-	fseek(f, file->offset, SEEK_SET);
-	int bytes_read = fwrite(buffer, 1, length, f);
-	if(bytes_read > 0) file->offset += bytes_read;
+	if(fseeko(f, (off_t)file->offset, SEEK_SET) != 0) {
+		fclose(f);
+		continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
+	int bytes_written = fwrite(buffer, 1, length, f);
+	if(bytes_written > 0) file->offset += bytes_written;
 
-	fclose(f);
+	// a failed flush/close means the data may not be on the card
+	if(fclose(f) != 0 && bytes_written > 0)
+		bytes_written = FILE_BROWSER_ERROR;
 	continueRemovalThread();
-	return bytes_read;
+	return bytes_written;
 }
 
 /* call fileBrowser_libfat_init as much as you like for all devices
@@ -352,7 +395,7 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
 		if(res)
 		sdMounted = CARD_A;
 	}
-	else if(cardb->startup() && !res) {
+	if(!res && cardb->startup()) {
 		res |= fatMountSimple ("sd", cardb);
 		if(res)
 		sdMounted = CARD_B;
@@ -380,26 +423,41 @@ int fileBrowser_libfat_deinit(fileBrowser_file* f){
 static FILE* fd[FILE_BROWSER_MAX_FILE_PTRS];
 
 int fileBrowser_libfatROM_deinit(fileBrowser_file* f){
-  pauseRemovalThread();
+	if(!f || f->attr >= FILE_BROWSER_MAX_FILE_PTRS)
+		return FILE_BROWSER_ERROR;
+	if(stop) {   //the removal thread only runs in the menu
+		pauseRemovalThread();
+	}
 
 	if(fd[f->attr]) {
 		fclose(fd[f->attr]);
 	}
 
 	fd[f->attr] = NULL;
-	continueRemovalThread();
+	if(stop) {
+		continueRemovalThread();
+	}
 	return 0;
 }
 
 int fileBrowser_libfatROM_readFile(fileBrowser_file* file, void* buffer, unsigned int length){
-  if(stop)     //do this only in the menu
+	if(!file || file->attr >= FILE_BROWSER_MAX_FILE_PTRS)
+		return FILE_BROWSER_ERROR;
+  if(stop) {   //do this only in the menu
 	pauseRemovalThread();
+  }
 	if(!fd[file->attr]) fd[file->attr] = fopen( file->name, "rb");
+	if(!fd[file->attr]) {
+		if(stop) continueRemovalThread();
+		return FILE_BROWSER_ERROR;
+	}
 
-	fseek(fd[file->attr], file->offset, SEEK_SET);
-	int bytes_read = fread(buffer, 1, length, fd[file->attr]);
-	if(bytes_read > 0) {
-	file->offset += bytes_read;
+	int bytes_read = FILE_BROWSER_ERROR;
+	if(fseeko(fd[file->attr], (off_t)file->offset, SEEK_SET) == 0) {
+		bytes_read = fread(buffer, 1, length, fd[file->attr]);
+		if(bytes_read > 0) {
+		file->offset += bytes_read;
+		}
 	}
 
 	if(stop)

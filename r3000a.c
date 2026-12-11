@@ -77,8 +77,8 @@ void psxShutdown() {
 }
 
 void psxException(u32 code, u32 bd) {
-	// Set the Cause
-	psxRegs.CP0.n.Cause = code;
+	// Set the Cause (keeping the software interrupt bits)
+	psxRegs.CP0.n.Cause = (psxRegs.CP0.n.Cause & 0x0300) | code;
 
 	// Set the EPC & PC
 	if (bd) {
@@ -100,9 +100,11 @@ void psxException(u32 code, u32 bd) {
 	psxRegs.CP0.n.Status = (psxRegs.CP0.n.Status &~0x3f) |
 						  ((psxRegs.CP0.n.Status & 0xf) << 2);
 
-	if (!Config.HLE && (((PSXMu32(psxRegs.CP0.n.EPC) >> 24) & 0xfe) == 0x4a)) {
+	if (!Config.HLE && PSXM(psxRegs.CP0.n.EPC) != NULL &&
+	    (((PSXMu32(psxRegs.CP0.n.EPC) >> 24) & 0xfe) == 0x4a)) {
 		// "hokuto no ken" / "Crash Bandicot 2" ... fix
 		PSXMu32ref(psxRegs.CP0.n.EPC)&= SWAPu32(~0x02000000);
+		psxCpu->Clear(psxRegs.CP0.n.EPC & ~3, 1);
 	}
 
 	if (Config.HLE) psxBiosException();

@@ -141,53 +141,42 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
 	c->btns.SELECT_BUTTON = isHeld(config->SELECT);
 
 	//adjust values by 128 cause PSX sticks range 0-255 with a 128 center pos
-	s8 stickX = 0;
-	s8 stickY = 0;
-	if(config->analogL->mask == NUNCHUK_AS_ANALOG){
-		stickX = getStickValue(&wpad->exp.nunchuk.js, STICK_X, 127);
-		stickY = getStickValue(&wpad->exp.nunchuk.js, STICK_Y, 127);
-	} else if(config->analogL->mask == IR_AS_ANALOG){
-		if(wpad->ir.smooth_valid){
-			stickX = ((short)(wpad->ir.sx - 512)) >> 2;
-			stickY = -(signed char)((wpad->ir.sy - 384) / 3);
-		} else {
-			stickX = 0;
-			stickY = 0;
-		}
-	} else if(config->analogL->mask == TILT_AS_ANALOG){
-		stickX = -wpad->orient.pitch;
-		stickY = wpad->orient.roll;
-	} else if(config->analogL->mask == WHEEL_AS_ANALOG){
-		stickX = 512 - wpad->accel.y;
-		stickY = wpad->accel.z - 512;
+	inline int clampStick(int v){
+		return v < -128 ? -128 : (v > 127 ? 127 : v);
 	}
-	c->leftStickX  = (u8)(stickX+127) & 0xFF;
-	if(config->invertedYL)	c->leftStickY = (u8)(stickY+127) & 0xFF;
-	else					c->leftStickY = (u8)(-stickY+127) & 0xFF;
+	// Read one analog source as x/y in [-128, 127]
+	inline void readSource(button_tp src, int* x, int* y){
+		*x = *y = 0;
+		if(src == NULL) return;
+		if(src->mask == NUNCHUK_AS_ANALOG){
+			*x = getStickValue(&wpad->exp.nunchuk.js, STICK_X, 127);
+			*y = getStickValue(&wpad->exp.nunchuk.js, STICK_Y, 127);
+		} else if(src->mask == IR_AS_ANALOG){
+			if(wpad->ir.smooth_valid){
+				*x = ((int)wpad->ir.sx - 512) >> 2;
+				*y = -(((int)wpad->ir.sy - 384) / 3);
+			}
+		} else if(src->mask == TILT_AS_ANALOG){
+			// one stick step per degree, as before, but clamped below
+			// instead of wrapping around past 127
+			*x = (int)(-wpad->orient.pitch);
+			*y = (int)( wpad->orient.roll);
+		} else if(src->mask == WHEEL_AS_ANALOG){
+			*x = 512 - (int)wpad->accel.y;
+			*y = (int)wpad->accel.z - 512;
+		}
+		*x = clampStick(*x);
+		*y = clampStick(*y);
+	}
+	int stickX, stickY;
 
-	stickX = 0;
-	stickY = 0;
-	if(config->analogR->mask == NUNCHUK_AS_ANALOG){
-		stickX = getStickValue(&wpad->exp.nunchuk.js, STICK_X, 127);
-		stickY = getStickValue(&wpad->exp.nunchuk.js, STICK_Y, 127);
-	} else if(config->analogR->mask == IR_AS_ANALOG){
-		if(wpad->ir.smooth_valid){
-			stickX = ((short)(wpad->ir.sx - 512)) >> 2;
-			stickY = -(signed char)((wpad->ir.sy - 384) / 3);
-		} else {
-			stickX = 0;
-			stickY = 0;
-		}
-	} else if(config->analogR->mask == TILT_AS_ANALOG){
-		stickX = -wpad->orient.pitch;
-		stickY = wpad->orient.roll;
-	} else if(config->analogR->mask == WHEEL_AS_ANALOG){
-		stickX = 512 - wpad->accel.y;
-		stickY = wpad->accel.z - 512;
-	}
-	c->rightStickX  = (u8)(stickX+127) & 0xFF;
-	if(config->invertedYR)	c->rightStickY = (u8)(stickY+127) & 0xFF;
-	else					c->rightStickY = (u8)(-stickY+127) & 0xFF;
+	readSource(config->analogL, &stickX, &stickY);
+	c->leftStickX = (u8)(stickX + 128);
+	c->leftStickY = (u8)(clampStick(config->invertedYL ? stickY : -stickY) + 128);
+
+	readSource(config->analogR, &stickX, &stickY);
+	c->rightStickX = (u8)(stickX + 128);
+	c->rightStickY = (u8)(clampStick(config->invertedYR ? stickY : -stickY) + 128);
 
 	// Return 1 if whether the exit button(s) are pressed
 	return isHeld(config->exit) ? 0 : 1;
@@ -270,14 +259,19 @@ static void rumble(int Control, int rumble){
 }
 
 static void configure(int Control, controller_config_t* config){
-	static s32 analog_fmts[] = {
-		WPAD_DATA_EXPANSION, // Nunchuk
-		WPAD_DATA_IR,        // IR
-		WPAD_DATA_ACCEL,     // Tilt
-		WPAD_DATA_ACCEL,     // Wheel
-		WPAD_DATA_BUTTONS,   // None
+	// WPAD_SetDataFormat takes a WPAD_FMT_* level: buttons, +accel, +IR.
+	// Expansion (Nunchuk) data is always reported.
+	static const s32 analog_fmts[] = {
+		WPAD_FMT_BTNS,        // Nunchuk
+		WPAD_FMT_BTNS_ACC_IR, // IR
+		WPAD_FMT_BTNS_ACC,    // Tilt
+		WPAD_FMT_BTNS_ACC,    // Wheel
+		WPAD_FMT_BTNS,        // None
 	};
-	WPAD_SetDataFormat(Control, analog_fmts[config->analogL->mask] | analog_fmts[config->analogR->mask]);
+	const int n = sizeof(analog_fmts)/sizeof(analog_fmts[0]);
+	s32 fmtL = (config->analogL && config->analogL->mask < (unsigned)n) ? analog_fmts[config->analogL->mask] : WPAD_FMT_BTNS;
+	s32 fmtR = (config->analogR && config->analogR->mask < (unsigned)n) ? analog_fmts[config->analogR->mask] : WPAD_FMT_BTNS;
+	WPAD_SetDataFormat(Control, fmtL > fmtR ? fmtL : fmtR);
 }
 
 static void assign(int p, int v){

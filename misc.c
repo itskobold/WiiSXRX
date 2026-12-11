@@ -116,10 +116,15 @@ int GetCdromFile(u8 *mdir, u8 *time, char *filename) {
 	i = 0;
 	while (i < 4096) {
 		dir = (struct iso_directory_record*) &mdir[i];
-		if (dir->length[0] == 0) {
+		if ((u8)dir->length[0] == 0) {
+			// end of the records in this sector: records never cross a
+			// sector boundary, the rest of the sector is padding
+			if (i < 2048) { i = 2048; continue; }
 			return -1;
 		}
-		i += dir->length[0];
+		// the record (and its name) must lie inside the directory buffer
+		if (i + 33 + dir->name_len[0] > 4096) return -1;
+		i += (u8)dir->length[0];
 
 		if (dir->flags[0] & 0x2) { // it's a dir
 			if (!strnicmp((char*)&dir->name[0], (char*)filename, dir->name_len[0])) {
@@ -129,15 +134,84 @@ int GetCdromFile(u8 *mdir, u8 *time, char *filename) {
 
 				mmssdd(dir->extent, (char*)time);
 				READDIR(ddir);
+				// continue the search inside the subdirectory
+				mdir = (u8*)ddir;
 				i = 0;
 			}
 		} else {
 			if (!strnicmp((char*)&dir->name[0], (char*)filename, strlen((char*)filename))) {
 				mmssdd(dir->extent, (char*)time);
-				break;
+				return 0;
 			}
 		}
 	}
+	return -1;
+}
+
+/* Extract the executable name from a SYSTEM.CNF "BOOT = cdrom:\\NAME;1" line.
+ * Returns 0 and fills exename (NUL terminated) on success. */
+static int GetBootExeName(const char *cnf, char *exename, int len) {
+	const char *ptr;
+	int n = 0;
+
+	exename[0] = 0;
+	ptr = strstr(cnf, "cdrom:");
+	if (ptr == NULL) return -1;
+	ptr += 6;
+	while (*ptr == ' ' || *ptr == '\\' || *ptr == '\t') ptr++;
+	while (*ptr && *ptr != ' ' && *ptr != '\r' && *ptr != '\n' && *ptr != '\t' && n < len - 1)
+		exename[n++] = *ptr++;
+	exename[n] = 0;
+	return n ? 0 : -1;
+}
+
+/* Find the main executable named in SYSTEM.CNF (in buf+12) */
+static int FindBootExe(u8 *mdir, u8 *time, const u8 *buf, char *exename) {
+	char cnf[2049];
+
+	memcpy(cnf, buf + 12, 2048);
+	cnf[2048] = 0;
+
+	exename[0] = 0;
+	if (sscanf(cnf, "BOOT = cdrom:\\%255s", exename) == 1 &&
+	    GetCdromFile(mdir, time, exename) != -1)
+		return 0;
+	exename[0] = 0;
+	if (sscanf(cnf, "BOOT = cdrom:%255s", exename) == 1 &&
+	    GetCdromFile(mdir, time, exename) != -1)
+		return 0;
+	// possibly the executable is in some subdir, or the line is formatted differently
+	if (GetBootExeName(cnf, exename, 256) == 0 &&
+	    GetCdromFile(mdir, time, exename) != -1)
+		return 0;
+	return -1;
+}
+
+/* Read 'size' bytes of executable data from the sectors following 'time'
+ * into PSX memory at 'addr', never writing outside of PSX RAM. */
+static int LoadExeData(u8 *time, u32 addr, u32 size) {
+	u8 *buf;
+	u32 start = addr, total;
+
+	if (size > 0x200000) size = 0x200000; // no executable is bigger than RAM
+	total = size;
+
+	while (size) {
+		u32 n = size < 2048 ? size : 2048;
+		u32 avail = psxMemAvailW(addr);
+		u8 *ptr = PSXM(addr);
+
+		incTime();
+		READTRACK();
+
+		if (ptr != NULL && avail) memcpy(ptr, buf+12, n < avail ? n : avail);
+
+		size -= n;
+		addr += n;
+	}
+
+	// any recompiled code for that area is now stale
+	psxCpu->Clear(start & ~3, (total + 3) / 4);
 	return 0;
 }
 
@@ -177,18 +251,8 @@ int LoadCdrom() {
 		READTRACK();
 		char exename[256];
 
-		sscanf((char*)buf+12, "BOOT = cdrom:\\%255s", exename);
-		if (GetCdromFile(mdir, time, exename) == -1) {
-			sscanf((char*)buf+12, "BOOT = cdrom:%255s", exename);
-			if (GetCdromFile(mdir, time, exename) == -1) {
-				char *ptr = strstr((char*)buf+12, "cdrom:");
-				if(ptr) {
-					strncpy(exename, ptr, 256);
-					if (GetCdromFile(mdir, time, exename) == -1)
-						return -1;
-				}
-			}
-		}
+		if (FindBootExe(mdir, time, buf, exename) == -1)
+			return -1;
 
 		// Read the EXE-Header
 		READTRACK();
@@ -206,19 +270,7 @@ int LoadCdrom() {
 	tmpHead.t_addr = SWAP32(tmpHead.t_addr);
 
 	// Read the rest of the main executable
-	while (tmpHead.t_size) {
-		void *ptr = (void *)PSXM(tmpHead.t_addr);
-
-		incTime();
-		READTRACK();
-
-		if (ptr != NULL) memcpy(ptr, buf+12, 2048);
-
-		tmpHead.t_size -= 2048;
-		tmpHead.t_addr += 2048;
-	}
-
-	return 0;
+	return LoadExeData(time, tmpHead.t_addr, tmpHead.t_size);
 }
 
 int LoadCdromFile(char *filename, EXE_HEADER *head) {
@@ -227,7 +279,11 @@ int LoadCdromFile(char *filename, EXE_HEADER *head) {
 	u8 mdir[4096], exename[256];
 	u32 size, addr;
 
-	sscanf(filename, "cdrom:\\%256s", exename);
+	exename[0] = 0;
+	if (filename == NULL) return -1;
+	if (sscanf(filename, "cdrom:\\%255s", exename) != 1) {
+		if (GetBootExeName(filename, (char*)exename, 256) != 0) return -1;
+	}
 
 	time[0] = itob(0); time[1] = itob(2); time[2] = itob(0x10);
 
@@ -244,21 +300,12 @@ int LoadCdromFile(char *filename, EXE_HEADER *head) {
 
 	READTRACK();
 
+	// the header stays in guest (little endian) byte order for the caller
 	memcpy(head, buf+12, sizeof(EXE_HEADER));
-	size = head->t_size;
-	addr = head->t_addr;
+	size = SWAP32(head->t_size);
+	addr = SWAP32(head->t_addr);
 
-	while (size) {
-		incTime();
-		READTRACK();
-
-		memcpy((u8*)(psxMemRLUT[(addr) >> 16] + ((addr) & 0xffff)), (char*)buf+12, 2048);
-
-		size -= 2048;
-		addr += 2048;
-	}
-
-	return 0;
+	return LoadExeData(time, addr, size);
 }
 
 int CheckCdrom() {
@@ -270,10 +317,12 @@ int CheckCdrom() {
 
 	time[0] = itob(0); time[1] = itob(2); time[2] = itob(0x10);
 
+	exename[0] = 0;
 	READTRACK();
 
-	CdromLabel[32]=0;
-	CdromId[9]=0;
+	// don't keep anything from a previously inserted disc
+	memset(CdromLabel, 0, sizeof(CdromLabel));
+	memset(CdromId, 0, sizeof(CdromId));
 
 	strncpy(CdromLabel, (char*)buf+52, 32);
 
@@ -287,22 +336,8 @@ int CheckCdrom() {
 	if (GetCdromFile(mdir, time, "SYSTEM.CNF;1") != -1) {
 		READTRACK();
 
-		sscanf((char*)buf+12, "BOOT = cdrom:\\%255s", exename);
-		if (GetCdromFile(mdir, time, exename) == -1) {
-			sscanf((char*)buf+12, "BOOT = cdrom:%255s", exename);
-			if (GetCdromFile(mdir, time, exename) == -1) {
-				char *ptr = strstr((char*)buf+12, "cdrom:");			// possibly the executable is in some subdir
-				for (i=0; i<32; i++) {
-					if (ptr[i] == ' ') continue;
-					if (ptr[i] == '\\') continue;
-				}
-				if(ptr) {
-					strncpy(exename, ptr, 256);
-					if (GetCdromFile(mdir, time, exename) == -1)
-				 	return -1;		// main executable not found
-				}
-			}
-		}
+		if (FindBootExe(mdir, time, buf, exename) == -1)
+			return -1;		// main executable not found
 	} else
 		return -1;		// SYSTEM.CNF not found
 
@@ -327,26 +362,28 @@ int CheckCdrom() {
 	}
 	SysPrintf("CD-ROM Label: %.32s\n", CdromLabel);
 	SysPrintf("CD-ROM ID: %.9s\n", CdromId);
-  for(i = 32; i>0; i--) {
-    if(CdromLabel[i]==' ') {
+  // trim trailing spaces only (keep the spaces inside the label)
+  for(i = 31; i>0; i--) {
+    if(CdromLabel[i]==' ' || CdromLabel[i]==0) {
       CdromLabel[i]=0;
-    }
+    } else break;
   }
-  for(i = 9; i>0; i--) {
-    if(CdromId[i]==' ') {
+  for(i = 8; i>0; i--) {
+    if(CdromId[i]==' ' || CdromId[i]==0) {
       CdromId[i]=0;
-    }
+    } else break;
   }
 	return 0;
 }
 
 static int PSXGetFileType(fileBrowser_file *f) {
     unsigned long current;
-    u32 mybuf[2048];
+    u8 mybuf[2048];
     EXE_HEADER *exe_hdr;
     FILHDR *coff_hdr;
 
     current = f->offset;
+    memset(mybuf, 0, sizeof(mybuf));
     isoFile_seekFile(f, 0, FILE_BROWSER_SEEK_SET);
     isoFile_readFile(f, mybuf, 2048);
     isoFile_seekFile(f, current, FILE_BROWSER_SEEK_SET);
@@ -359,7 +396,7 @@ static int PSXGetFileType(fileBrowser_file *f) {
         return CPE_EXE;
 
     coff_hdr = (FILHDR*)mybuf;
-    if (coff_hdr->f_magic == 0x0162)
+    if (SWAP16(coff_hdr->f_magic) == 0x0162) // little endian in the file
         return COFF_EXE;
 
     return INVALID_EXE;
@@ -377,15 +414,29 @@ int Load(fileBrowser_file *exe) {
 
 	if (isoFile_readFile(exe, &temp, 4) != 4) {
 		SysMessage(_("Error opening file: %s"), exe->name);
-		retval = 0;
+		retval = -1;
 	} else {
   	exe->offset = 0;  //reset the offset back to 0
 		int type = PSXGetFileType(exe);
 		switch (type) {
 			case PSX_EXE:
-				isoFile_readFile(exe, &tmpHead, sizeof(EXE_HEADER));
-				isoFile_seekFile(exe, 0x800, FILE_BROWSER_SEEK_SET);
-				isoFile_readFile(exe, (void *)PSXM(SWAP32(tmpHead.t_addr)), SWAP32(tmpHead.t_size));
+				if (isoFile_readFile(exe, &tmpHead, sizeof(EXE_HEADER)) != sizeof(EXE_HEADER)) {
+					retval = -1;
+					break;
+				}
+				{
+					u32 addr = SWAP32(tmpHead.t_addr);
+					u32 size = SWAP32(tmpHead.t_size);
+					// the text section has to fit in PSX RAM
+					if (PSXM(addr) == NULL || size > psxMemAvailW(addr)) {
+						SysMessage(_("This file does not appear to be a valid PSX file."));
+						retval = -1;
+						break;
+					}
+					isoFile_seekFile(exe, 0x800, FILE_BROWSER_SEEK_SET);
+					isoFile_readFile(exe, (void *)PSXM(addr), size);
+					psxCpu->Clear(addr & ~3, (size + 3) / 4);
+				}
 				psxRegs.pc = SWAP32(tmpHead.pc0);
 				psxRegs.GPR.n.gp = SWAP32(tmpHead.gp0);
 				psxRegs.GPR.n.sp = SWAP32(tmpHead.s_addr); 
@@ -429,6 +480,20 @@ void savestates_select_slot(unsigned int s)
    savestates_slot = s;
 }
 
+/* Size of the SPU plugin's freeze data */
+static int GetSPUFreezeSize() {
+	SPUFreeze_t *spufP;
+	int size;
+
+	spufP = (SPUFreeze_t *) malloc(sizeof(SPUFreeze_t) > 16 ? sizeof(SPUFreeze_t) : 16);
+	if (spufP == NULL) return -1;
+	memset(spufP, 0, 16);
+	SPU_freeze(2, spufP);
+	size = spufP->ulFreezeSize;
+	free(spufP);
+	return size;
+}
+
 int SaveState() {
    
   gzFile f;
@@ -440,12 +505,13 @@ int SaveState() {
 	
   /* fix the filename to %s.st%u format */
 	filename = malloc(1024);
+	if (filename == NULL) return 0;
 	
 #ifdef HW_RVL
-  sprintf(filename, "%s%s%s.st%u",(saveStateDevice==SAVESTATEDEVICE_USB)?"usb:":"sd:",
+  snprintf(filename, 1024, "%s%s%s.st%u",(saveStateDevice==SAVESTATEDEVICE_USB)?"usb:":"sd:",
                            statespath, CdromId, savestates_slot);
 #else
-  sprintf(filename, "sd:%s%s.st%u", statespath, CdromId, savestates_slot);
+  snprintf(filename, 1024, "sd:%s%s.st%u", statespath, CdromId, savestates_slot);
 #endif
 
 	f = gzopen(filename, "wb");
@@ -462,7 +528,7 @@ int SaveState() {
 	gzwrite(f, (void*)PcsxHeader, 32);
 
 	pMem = (unsigned char *) malloc(128*96*3);
-	if (pMem == NULL) return -1;
+	if (pMem == NULL) goto save_error;
 	GPU_getScreenPic(pMem);
 	gzwrite(f, pMem, 128*96*3);
 	free(pMem);
@@ -480,6 +546,7 @@ int SaveState() {
   LoadingBar_showBar(0.70f, SAVE_STATE_MSG);
 	// gpu
 	gpufP = (GPUFreeze_t *) malloc(sizeof(GPUFreeze_t));
+	if (gpufP == NULL) goto save_error;
 	gpufP->ulFreezeVersion = 1;
 	GPU_freeze(1, gpufP);
 	gzwrite(f, gpufP, sizeof(GPUFreeze_t));
@@ -488,11 +555,11 @@ int SaveState() {
 	gzwrite(f, &psxVub[0], 1024*iGPUHeight*2);
   LoadingBar_showBar(0.80f, SAVE_STATE_MSG);
 	// spu
-	spufP = (SPUFreeze_t *) malloc(16);
-	SPU_freeze(2, spufP);
-	Size = spufP->ulFreezeSize; gzwrite(f, &Size, 4);
-	free(spufP);
+	Size = GetSPUFreezeSize();
+	if (Size <= 0) goto save_error;
+	gzwrite(f, &Size, 4);
 	spufP = (SPUFreeze_t *) malloc(Size);
+	if (spufP == NULL) goto save_error;
 	SPU_freeze(1, spufP);
 	gzwrite(f, spufP, Size);
 	free(spufP);
@@ -511,23 +578,30 @@ int SaveState() {
 	continueRemovalThread();
   LoadingBar_showBar(1.0f, SAVE_STATE_MSG);
 	return 1; //ok
+
+save_error:
+	gzclose(f);
+	continueRemovalThread();
+	LoadingBar_showBar(1.0f, SAVE_STATE_MSG);
+	return 0; // callers treat 0 as failure
 }
 
 int LoadState() {
 	gzFile f;
 	GPUFreeze_t *gpufP;
 	SPUFreeze_t *spufP;
-	int Size;
+	int Size = 0;
 	char header[32];
 	char *filename;
 	
   /* fix the filename to %s.st%u format */
 	filename = malloc(1024);
+	if (filename == NULL) return 0;
 #ifdef HW_RVL
-  sprintf(filename, "%s%s%s.st%u",(saveStateDevice==SAVESTATEDEVICE_USB)?"usb:":"sd:",
+  snprintf(filename, 1024, "%s%s%s.st%u",(saveStateDevice==SAVESTATEDEVICE_USB)?"usb:":"sd:",
                            statespath, CdromId, savestates_slot);
 #else
-  sprintf(filename, "sd:%s%s.st%u", statespath, CdromId, savestates_slot);
+  snprintf(filename, 1024, "sd:%s%s.st%u", statespath, CdromId, savestates_slot);
 #endif
 
 	f = gzopen(filename, "rb");
@@ -539,43 +613,45 @@ int LoadState() {
 
 	pauseRemovalThread();
 	LoadingBar_showBar(0.0f, LOAD_STATE_MSG);
+
+	// check the header before touching the running machine
+	memset(header, 0, sizeof(header));
+	if (gzread(f, header, 32) != 32 || strncmp("STv3 PCSX", header, 9)) goto load_error;
+	if (gzseek(f, 128*96*3, SEEK_CUR) < 0) goto load_error;
+
 	//SysReset();
-	
 	psxCpu->Reset();
   LoadingBar_showBar(0.10f, LOAD_STATE_MSG);
-	gzread(f, header, 32);
 
-	if (strncmp("STv3 PCSX", header, 9)) { gzclose(f); return -1; }
-
-	gzseek(f, 128*96*3, SEEK_CUR);
-
-	gzread(f, psxM, 0x00200000);
+	if (gzread(f, psxM, 0x00200000) != 0x00200000) goto load_error;
 	LoadingBar_showBar(0.40f, LOAD_STATE_MSG);
-	gzread(f, psxR, 0x00080000);
+	if (gzread(f, psxR, 0x00080000) != 0x00080000) goto load_error;
 	LoadingBar_showBar(0.60f, LOAD_STATE_MSG);
-	gzread(f, psxH, 0x00010000);
-	gzread(f, (void*)&psxRegs, sizeof(psxRegs));
+	if (gzread(f, psxH, 0x00010000) != 0x00010000) goto load_error;
+	if (gzread(f, (void*)&psxRegs, sizeof(psxRegs)) != sizeof(psxRegs)) goto load_error;
   LoadingBar_showBar(0.70f, LOAD_STATE_MSG);
 	if (Config.HLE)
 		psxBiosFreeze(0);
 
 	// gpu
 	gpufP = (GPUFreeze_t *) malloc (sizeof(GPUFreeze_t));
-	gzread(f, gpufP, sizeof(GPUFreeze_t));
+	if (gpufP == NULL) goto load_error;
+	if (gzread(f, gpufP, sizeof(GPUFreeze_t)) != sizeof(GPUFreeze_t)) { free(gpufP); goto load_error; }
 	GPU_freeze(0, gpufP);
 	free(gpufP);
 	// gpu VRAM load (load directly to save memory)
-	gzread(f, &psxVub[0], 1024*iGPUHeight*2);
+	if (gzread(f, &psxVub[0], 1024*iGPUHeight*2) != 1024*iGPUHeight*2) goto load_error;
 	LoadingBar_showBar(0.80f, LOAD_STATE_MSG);
 	
-	// spu
-	gzread(f, &Size, 4);
+	// spu: the stored size must be the one this SPU plugin uses
+	if (gzread(f, &Size, 4) != 4 || Size <= 0 || Size != GetSPUFreezeSize()) goto load_error;
 	spufP = (SPUFreeze_t *) malloc (Size);
-	gzread(f, spufP, Size);
+	if (spufP == NULL) goto load_error;
+	if (gzread(f, spufP, Size) != Size) { free(spufP); goto load_error; }
 	SPU_freeze(0, spufP);
 	free(spufP);
   // spu spuMem save (save directly to save memory)
-  gzread(f, &spuMem[0], 0x80000);
+  if (gzread(f, &spuMem[0], 0x80000) != 0x80000) goto load_error;
   LoadingBar_showBar(0.99f, LOAD_STATE_MSG);
   
 	sioFreeze(f, 0);
@@ -589,6 +665,12 @@ int LoadState() {
   LoadingBar_showBar(1.0f, LOAD_STATE_MSG);
   
 	return 1;
+
+load_error:
+	gzclose(f);
+	continueRemovalThread();
+	LoadingBar_showBar(1.0f, LOAD_STATE_MSG);
+	return 0; // callers treat 0 as failure
 }
 
 int CheckState(char *file) {

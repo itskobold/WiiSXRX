@@ -75,6 +75,7 @@ public:
    
    bool live;
    sem_t firstAudio;
+   sem_t audioReady;
    
    lwp_t audioThread;
    static const int audioPriority = 128;

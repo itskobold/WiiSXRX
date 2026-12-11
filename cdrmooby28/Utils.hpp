@@ -110,13 +110,15 @@ inline std::string word(const std::string& str, const unsigned long num)
    std::string::size_type startpos = 0;
    std::string::size_type endpos = 0;
 
+      // words are separated by spaces, tabs and line ends
+   static const char* const blanks = " \t\r\n";
    for(i = 0; i < num; i++)
    {
-      startpos = str.find_first_not_of(' ', endpos);
+      startpos = str.find_first_not_of(blanks, endpos);
       if (startpos == std::string::npos)
          return std::string();
 
-      endpos = str.find_first_of(' ', startpos);
+      endpos = str.find_first_of(blanks, startpos);
       if (endpos == std::string::npos)
       {
          endpos = str.size();

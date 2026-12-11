@@ -34,12 +34,13 @@
 #include "fileBrowser-SMB.h"
 
 /* SMB Globals */
-int net_initialized = 0;
+// shared between the menu and the network init thread
+volatile int net_initialized = 0;
 int smb_initialized = 0;
 // net init thread
 static lwp_t initnetthread = LWP_THREAD_NULL;
-static int netInitHalted = 0;
-static int netInitPending = 0;
+static volatile int netInitHalted = 0;
+static volatile int netInitPending = 0;
 
 extern char smbUserName[];
 extern char smbPassWord[];
@@ -65,12 +66,15 @@ void pause_netinit_thread() {
   if(initnetthread != LWP_THREAD_NULL) {
     netInitHalted = 1;
     
+    // A network setup in progress isn't waited for (it can take seconds);
+    // the thread suspends itself as soon as it's done.
     if(netInitPending) {
       return;
     }
   
-    // until it's completed for this iteration.
-    while(!LWP_ThreadIsSuspended(initnetthread)) {
+    // until it's completed for this iteration. Stop waiting if a setup
+    // started between the check above and now.
+    while(!LWP_ThreadIsSuspended(initnetthread) && !netInitPending) {
       usleep(100);
     }
   }
@@ -118,7 +122,8 @@ static void* init_network(void *args) {
 }
 
 void init_network_thread() {
-  LWP_CreateThread (&initnetthread, init_network, NULL, NULL, 0, 40);
+  if(LWP_CreateThread (&initnetthread, init_network, NULL, NULL, 0, 40) < 0)
+    initnetthread = LWP_THREAD_NULL;
 }
 
 // Connect to the share specified in settings.cfg

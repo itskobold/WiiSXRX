@@ -6,7 +6,7 @@ endif
 
 VERSION = beta2.6
 
-.PHONY:  all
+.PHONY: all Wii GC dist clean help
 
 all:
 	@$(ECHO) "Rebuilding Wii and logging to build.log..."
@@ -31,6 +31,7 @@ dist: Wii
 clean:
 	@$(ECHO) "Cleaning..."
 	@$(MAKE) -C Gamecube clean -f Makefile_Wii
+	@$(MAKE) -C Gamecube clean -f Makefile_GC
 
 help:
 	@$(ECHO)
