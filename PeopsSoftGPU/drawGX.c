@@ -78,6 +78,55 @@ extern char screenMode;
 void BlitScreenNS_GX(unsigned char * surf,long x,long y, short dx, short dy);
 void GX_Flip(short width, short height, u8 * buffer, int pitch);
 
+////////////////////////////////////////////////////////////////////////
+// Asynchronous presentation
+//
+// The finished frame is drawn and copied to the TV framebuffer by the GPU
+// while the CPU goes on emulating: instead of waiting for the GPU (twice)
+// at the end of every frame, a draw-done token is queued after the copy and
+// FlipDone() switches the TV to the new framebuffer when the GPU reaches
+// it. The CPU only waits (WaitFlipDone) before it next changes what the GPU
+// may still be reading: the frame texture, or a new framebuffer copy.
+////////////////////////////////////////////////////////////////////////
+
+static volatile int flipPending = 0;
+static void * volatile flipFB = NULL;
+static int flipCallbackSet = 0;
+
+static void FlipDone(void)                            // GPU interrupt
+{
+	if (flipPending)
+	{
+		VIDEO_SetNextFramebuffer(flipFB);
+		VIDEO_Flush();
+		flipPending = 0;
+	}
+}
+
+static void WaitFlipDone(void)
+{
+	if (flipPending) GX_WaitDrawDone();               // FlipDone runs before this returns
+}
+
+// called when emulation stops, before the menu takes over the display
+void GX_FinishFlip(void)
+{
+	WaitFlipDone();
+}
+
+// draw-done token after the framebuffer copy; FlipDone shows it
+static void QueueFlip(void *fb)
+{
+	if (!flipCallbackSet)
+	{
+		GX_SetDrawDoneCallback(FlipDone);
+		flipCallbackSet = 1;
+	}
+	flipFB = fb;
+	flipPending = 1;
+	GX_SetDrawDone();
+}
+
 void DoBufferSwap(void)                                // SWAP BUFFERS
 {                                                      // (we don't swap... we blit only)
 	static int iOldDX=0;
@@ -171,6 +220,8 @@ void DoClearFrontBuffer(void)                          // CLEAR DX BUFFER
 {
 	if (menuActive) return;
 
+	WaitFlipDone();
+
 	// clear the screen, and flush it
 	DEBUG_print("DoClearFrontBuffer",DBG_GPU1);
 //	printf("DoClearFrontBuffer\n");
@@ -194,14 +245,10 @@ void DoClearFrontBuffer(void)                          // CLEAR DX BUFFER
 	GX_SetTevSwapModeTable(GX_TEV_SWAP0, GX_CH_RED, GX_CH_GREEN, GX_CH_BLUE, GX_CH_ALPHA);
 	GX_SetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
 
-	GX_DrawDone();
-
+	// the copy runs after the drawing above: no need to wait in between
 	whichfb ^= 1;
 	GX_CopyDisp(xfb[whichfb], GX_TRUE);
-	GX_DrawDone();
-	VIDEO_SetNextFramebuffer(xfb[whichfb]);
-	VIDEO_Flush();
-//	VIDEO_WaitVSync();
+	QueueFlip(xfb[whichfb]);
 }
 
 
@@ -228,6 +275,7 @@ unsigned long ulInitDisplay(void)
 //	Xpixels = memalign(32,iResX_Max*iResY_Max*2);	//For now these are for 16bit color.
 	memset(Xpixels,0,iResX_Max*iResY_Max*2);
 //	GXtexture = memalign(32,iResX_Max*iResY_Max*2);
+	WaitFlipDone();                                    // the GPU may still read it
 	memset(GXtexture,0,iResX_Max*iResY_Max*2);
 
 	return (unsigned long)Xpixels;		//This isn't right, but didn't want to return 0..
@@ -365,6 +413,8 @@ void GX_Flip(short width, short height, u8 * buffer, int pitch)
 	if((width <= 0) || (height <= 0) || (width > RESX_MAX) || (height > RESY_MAX))
 		return;
 
+	WaitFlipDone();                                    // the GPU may still read GXtexture
+
 	if ((oldwidth != width) || (oldheight != height))
 	{ //adjust texture conversion
 		oldwidth = width;
@@ -487,15 +537,11 @@ void GX_Flip(short width, short height, u8 * buffer, int pitch)
 	GX_SetTevSwapModeTable(GX_TEV_SWAP0, GX_CH_RED, GX_CH_GREEN, GX_CH_BLUE, GX_CH_ALPHA);
 	GX_SetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
 
-	GX_DrawDone();
-
+	// the copy runs after the drawing above: no need to wait in between
 	whichfb ^= 1;
 	GX_CopyDisp(xfb[whichfb], GX_TRUE);
-	GX_DrawDone();
+	QueueFlip(xfb[whichfb]);
 //	printf("Prv.Rng.x0,x1,y0 = %d, %d, %d, Prv.Mode.y = %d,DispPos.x,y = %d, %d, RGB24 = %x\n",PreviousPSXDisplay.Range.x0,PreviousPSXDisplay.Range.x1,PreviousPSXDisplay.Range.y0,PreviousPSXDisplay.DisplayMode.y,PSXDisplay.DisplayPosition.x,PSXDisplay.DisplayPosition.y,PSXDisplay.RGB24);
-	VIDEO_SetNextFramebuffer(xfb[whichfb]);
-	VIDEO_Flush();
-//	VIDEO_WaitVSync();
 }
 
 ////////////////////////////////////////////////////////////////////////

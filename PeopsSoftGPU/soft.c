@@ -177,6 +177,88 @@ long           GlobalTextAddrX,GlobalTextAddrY,GlobalTextTP;
 long           GlobalTextREST,GlobalTextABR,GlobalTextPAGE;
 
 ////////////////////////////////////////////////////////////////////////
+// Draw state snapshot
+//
+// The pixel loops read the draw state (blend mode, mask bits, shading,
+// VRAM pointers...) for every pixel. As globals, any store through a pixel
+// pointer might change them as far as the compiler knows, so it reloaded
+// them from memory for every pixel. File-local copies whose address is
+// never taken cannot be changed that way, so they can stay in registers.
+// The state is only changed outside this file (prim.c, gpu.c), and every
+// drawing entry point takes the snapshot before drawing; from here on the
+// names below refer to the copies.
+////////////////////////////////////////////////////////////////////////
+
+static short          s_DrawSemiTrans, s_g_m1, s_g_m2, s_g_m3;
+static long           s_GlobalTextABR, s_GlobalTextAddrX, s_GlobalTextAddrY;
+static BOOL           s_bCheckMask;
+static unsigned short s_sSetMask;
+static unsigned long  s_lSetMask;
+static int            s_iDither;
+static unsigned short *s_psxVuw;
+static unsigned char  *s_psxVub;
+static TWin_t         s_TWin;
+
+// Span division. The quad drawers divide by the span width on every
+// scanline (2 divides, 5 for shaded quads), and a divide takes about 19
+// cycles on the Wii's CPU and does not pipeline. DivSpan gives exactly
+// a/n (C truncation) with a multiply by a table reciprocal and one
+// correction step: q from floor(2^32/n) is never more than one too small.
+#define SPAN_RECIP_N 2048
+static unsigned long span_recip[SPAN_RECIP_N];        // floor(2^32/n), n >= 2
+static int span_recip_ready;
+
+static void InitSpanRecip(void)
+{
+ int n;
+ for(n=2;n<SPAN_RECIP_N;n++) span_recip[n]=(unsigned long)(0x100000000ULL/n);
+ span_recip_ready=1;
+}
+
+static __inline__ __attribute__((always_inline)) long DivSpan(long a, long n)
+{
+ long s; unsigned long u,q;
+ if(n==1) return a;
+ if(n>=SPAN_RECIP_N || n<1) return a/n;
+ s=a>>31; u=(unsigned long)((a^s)-s);                  // |a|
+ q=(unsigned long)(((unsigned long long)u*span_recip[n])>>32);
+ if(u-q*(unsigned long)n >= (unsigned long)n) q++;
+ return (long)((q^s)-s);
+}
+
+static void SoftSnapshotState(void)
+{
+ if(!span_recip_ready) InitSpanRecip();
+ s_DrawSemiTrans   = DrawSemiTrans;
+ s_g_m1 = g_m1; s_g_m2 = g_m2; s_g_m3 = g_m3;
+ s_GlobalTextABR   = GlobalTextABR;
+ s_GlobalTextAddrX = GlobalTextAddrX;
+ s_GlobalTextAddrY = GlobalTextAddrY;
+ s_bCheckMask      = bCheckMask;
+ s_sSetMask        = sSetMask;
+ s_lSetMask        = lSetMask;
+ s_iDither         = iDither;
+ s_psxVuw          = psxVuw;
+ s_psxVub          = psxVub;
+ s_TWin            = TWin;
+}
+
+#define DrawSemiTrans   s_DrawSemiTrans
+#define g_m1            s_g_m1
+#define g_m2            s_g_m2
+#define g_m3            s_g_m3
+#define GlobalTextABR   s_GlobalTextABR
+#define GlobalTextAddrX s_GlobalTextAddrX
+#define GlobalTextAddrY s_GlobalTextAddrY
+#define bCheckMask      s_bCheckMask
+#define sSetMask        s_sSetMask
+#define lSetMask        s_lSetMask
+#define iDither         s_iDither
+#define psxVuw          s_psxVuw
+#define psxVub          s_psxVub
+#define TWin            s_TWin
+
+////////////////////////////////////////////////////////////////////////
 // POLYGON OFFSET FUNCS
 ////////////////////////////////////////////////////////////////////////
 
@@ -522,50 +604,54 @@ static void ShadeSpanTrans(unsigned short *p, int n, unsigned long color)
 }
 
 ////////////////////////////////////////////////////////////////////////
-//__inline__ void GetTextureTransColG(unsigned short * pdest,unsigned short color) __attribute__ ((__pure__));
-static __inline__ __attribute__((always_inline)) void GetTextureTransColG(unsigned short * pdest,unsigned short color)
+// Textured pixel blending, with the draw mode as parameters: semi
+// (semi-transparency on), abr (blend mode), cm (mask check), sm/lsm (mask
+// bit to set) and m1..m3 (texture modulation). The drawers call these
+// through the wrappers below; with constant arguments the compiler drops
+// the code for the other modes.
+static __inline__ __attribute__((always_inline)) void TexBlend16(unsigned short * pdest,unsigned short color,long m1,long m2,long m3,const int semi,const long abr,const int cm,const unsigned short sm)
 {
  long r,g,b;unsigned short l;
 
  if(color==0) return;
 
- if(bCheckMask && (*pdest & HOST2LE16(0x8000))) return;
+ if(cm && (*pdest & HOST2LE16(0x8000))) return;
 
- l=sSetMask|(color&0x8000);
+ l=sm|(color&0x8000);
 
- if(DrawSemiTrans && (color&0x8000))
+ if(semi && (color&0x8000))
   {
    // add xjsxjs197 start
    unsigned short tmp = GETLE16(pdest);
    // add xjsxjs197 end
-   if(GlobalTextABR==0)
+   if(abr==0)
     {
      unsigned short d;
      d     =(tmp&0x7bde)>>1;
      color =((color) &0x7bde)>>1;
-     r=(XCOL1(d))+((((XCOL1(color)))* g_m1)>>7);
-     b=(XCOL2(d))+((((XCOL2(color)))* g_m2)>>7);
-     g=(XCOL3(d))+((((XCOL3(color)))* g_m3)>>7);
+     r=(XCOL1(d))+((((XCOL1(color)))* m1)>>7);
+     b=(XCOL2(d))+((((XCOL2(color)))* m2)>>7);
+     g=(XCOL3(d))+((((XCOL3(color)))* m3)>>7);
 
 /*
-     r=(XCOL1(*pdest)>>1)+((((XCOL1(color))>>1)* g_m1)>>7);
-     b=(XCOL2(*pdest)>>1)+((((XCOL2(color))>>1)* g_m2)>>7);
-     g=(XCOL3(*pdest)>>1)+((((XCOL3(color))>>1)* g_m3)>>7);
+     r=(XCOL1(*pdest)>>1)+((((XCOL1(color))>>1)* m1)>>7);
+     b=(XCOL2(*pdest)>>1)+((((XCOL2(color))>>1)* m2)>>7);
+     g=(XCOL3(*pdest)>>1)+((((XCOL3(color))>>1)* m3)>>7);
 */
     }
    else
-   if(GlobalTextABR==1)
+   if(abr==1)
     {
-     r=(XCOL1(tmp))+((((XCOL1(color)))* g_m1)>>7);
-     b=(XCOL2(tmp))+((((XCOL2(color)))* g_m2)>>7);
-     g=(XCOL3(tmp))+((((XCOL3(color)))* g_m3)>>7);
+     r=(XCOL1(tmp))+((((XCOL1(color)))* m1)>>7);
+     b=(XCOL2(tmp))+((((XCOL2(color)))* m2)>>7);
+     g=(XCOL3(tmp))+((((XCOL3(color)))* m3)>>7);
     }
    else
-   if(GlobalTextABR==2)
+   if(abr==2)
     {
-     r=(XCOL1(tmp))-((((XCOL1(color)))* g_m1)>>7);
-     b=(XCOL2(tmp))-((((XCOL2(color)))* g_m2)>>7);
-     g=(XCOL3(tmp))-((((XCOL3(color)))* g_m3)>>7);
+     r=(XCOL1(tmp))-((((XCOL1(color)))* m1)>>7);
+     b=(XCOL2(tmp))-((((XCOL2(color)))* m2)>>7);
+     g=(XCOL3(tmp))-((((XCOL3(color)))* m3)>>7);
      if(r&0x80000000) r=0;
      if(b&0x80000000) b=0;
      if(g&0x80000000) g=0;
@@ -573,21 +659,21 @@ static __inline__ __attribute__((always_inline)) void GetTextureTransColG(unsign
    else
     {
 #ifdef HALFBRIGHTMODE3
-     r=(XCOL1(tmp))+((((XCOL1(color))>>2)* g_m1)>>7);
-     b=(XCOL2(tmp))+((((XCOL2(color))>>2)* g_m2)>>7);
-     g=(XCOL3(tmp))+((((XCOL3(color))>>2)* g_m3)>>7);
+     r=(XCOL1(tmp))+((((XCOL1(color))>>2)* m1)>>7);
+     b=(XCOL2(tmp))+((((XCOL2(color))>>2)* m2)>>7);
+     g=(XCOL3(tmp))+((((XCOL3(color))>>2)* m3)>>7);
 #else
-     r=(XCOL1(tmp))+((((XCOL1(color))>>1)* g_m1)>>7);
-     b=(XCOL2(tmp))+((((XCOL2(color))>>1)* g_m2)>>7);
-     g=(XCOL3(tmp))+((((XCOL3(color))>>1)* g_m3)>>7);
+     r=(XCOL1(tmp))+((((XCOL1(color))>>1)* m1)>>7);
+     b=(XCOL2(tmp))+((((XCOL2(color))>>1)* m2)>>7);
+     g=(XCOL3(tmp))+((((XCOL3(color))>>1)* m3)>>7);
 #endif
     }
   }
  else
   {
-   r=((XCOL1(color))* g_m1)>>7;
-   b=((XCOL2(color))* g_m2)>>7;
-   g=((XCOL3(color))* g_m3)>>7;
+   r=((XCOL1(color))* m1)>>7;
+   b=((XCOL2(color))* m2)>>7;
+   g=((XCOL3(color))* m3)>>7;
   }
 
  if(r&0x7FFFFFE0) r=0x1f;
@@ -596,6 +682,172 @@ static __inline__ __attribute__((always_inline)) void GetTextureTransColG(unsign
 
  PUTLE16(pdest, (XPSXCOL(r,g,b))|l);
 }
+
+// two pixels at once (one per 16-bit half)
+static __inline__ __attribute__((always_inline)) void TexBlend32(unsigned long * pdest,unsigned long color,long m1,long m2,long m3,const int semi,const long abr,const int cm,const unsigned long lsm)
+{
+ long r,g,b,l;
+
+ if(color==0) return;
+
+ l=lsm|(color&0x80008000);
+
+ if(semi && (color&0x80008000))
+  {
+   // add xjsxjs197 start
+   unsigned long tmp = GETLE32(pdest);
+   // add xjsxjs197 end
+   if(abr==0)
+    {
+     r=((((X32TCOL1(tmp))+((X32COL1(color)) * m1))&0xFF00FF00)>>8);
+     b=((((X32TCOL2(tmp))+((X32COL2(color)) * m2))&0xFF00FF00)>>8);
+     g=((((X32TCOL3(tmp))+((X32COL3(color)) * m3))&0xFF00FF00)>>8);
+    }
+   else
+   if(abr==1)
+    {
+     r=(X32COL1(tmp))+(((((X32COL1(color)))* m1)&0xFF80FF80)>>7);
+     b=(X32COL2(tmp))+(((((X32COL2(color)))* m2)&0xFF80FF80)>>7);
+     g=(X32COL3(tmp))+(((((X32COL3(color)))* m3)&0xFF80FF80)>>7);
+    }
+   else
+   if(abr==2)
+    {
+     long t;
+     r=(((((X32COL1(color)))* m1)&0xFF80FF80)>>7);
+     t=(tmp&0x001f0000)-(r&0x003f0000); if(t&0x80000000) t=0;
+     r=(tmp&0x0000001f)-(r&0x0000003f); if(r&0x80000000) r=0;
+     r|=t;
+
+     b=(((((X32COL2(color)))* m2)&0xFF80FF80)>>7);
+     t=((tmp>>5)&0x001f0000)-(b&0x003f0000); if(t&0x80000000) t=0;
+     b=((tmp>>5)&0x0000001f)-(b&0x0000003f); if(b&0x80000000) b=0;
+     b|=t;
+
+     g=(((((X32COL3(color)))* m3)&0xFF80FF80)>>7);
+     t=((tmp>>10)&0x001f0000)-(g&0x003f0000); if(t&0x80000000) t=0;
+     g=((tmp>>10)&0x0000001f)-(g&0x0000003f); if(g&0x80000000) g=0;
+     g|=t;
+    }
+   else
+    {
+#ifdef HALFBRIGHTMODE3
+     r=(X32COL1(tmp))+(((((X32BCOL1(color))>>2)* m1)&0xFF80FF80)>>7);
+     b=(X32COL2(tmp))+(((((X32BCOL2(color))>>2)* m2)&0xFF80FF80)>>7);
+     g=(X32COL3(tmp))+(((((X32BCOL3(color))>>2)* m3)&0xFF80FF80)>>7);
+#else
+     r=(X32COL1(tmp))+(((((X32ACOL1(color))>>1)* m1)&0xFF80FF80)>>7);
+     b=(X32COL2(tmp))+(((((X32ACOL2(color))>>1)* m2)&0xFF80FF80)>>7);
+     g=(X32COL3(tmp))+(((((X32ACOL3(color))>>1)* m3)&0xFF80FF80)>>7);
+#endif
+    }
+
+   if(!(color&0x8000))
+    {
+     r=(r&0xffff0000)|((((X32COL1(color))* m1)&0x0000FF80)>>7);
+     b=(b&0xffff0000)|((((X32COL2(color))* m2)&0x0000FF80)>>7);
+     g=(g&0xffff0000)|((((X32COL3(color))* m3)&0x0000FF80)>>7);
+    }
+   if(!(color&0x80000000))
+    {
+     r=(r&0xffff)|((((X32COL1(color))* m1)&0xFF800000)>>7);
+     b=(b&0xffff)|((((X32COL2(color))* m2)&0xFF800000)>>7);
+     g=(g&0xffff)|((((X32COL3(color))* m3)&0xFF800000)>>7);
+    }
+
+  }
+ else
+  {
+   r=(((X32COL1(color))* m1)&0xFF80FF80)>>7;
+   b=(((X32COL2(color))* m2)&0xFF80FF80)>>7;
+   g=(((X32COL3(color))* m3)&0xFF80FF80)>>7;
+  }
+
+ if(r&0x7FE00000) r=0x1f0000|(r&0xFFFF);
+ if(r&0x7FE0)     r=0x1f    |(r&0xFFFF0000);
+ if(b&0x7FE00000) b=0x1f0000|(b&0xFFFF);
+ if(b&0x7FE0)     b=0x1f    |(b&0xFFFF0000);
+ if(g&0x7FE00000) g=0x1f0000|(g&0xFFFF);
+ if(g&0x7FE0)     g=0x1f    |(g&0xFFFF0000);
+
+ if(cm)
+  {
+   unsigned long ma=GETLE32(pdest);
+
+   PUTLE32(pdest, (X32PSXCOL(r,g,b))|l);
+
+   if((color&0xffff)==0    ) PUTLE32(pdest, (ma&0xffff)|(GETLE32(pdest)&0xffff0000));
+   if((color&0xffff0000)==0) PUTLE32(pdest, (ma&0xffff0000)|(GETLE32(pdest)&0xffff));
+   if(ma&0x80000000) PUTLE32(pdest, (ma&0xFFFF0000)|(GETLE32(pdest)&0xFFFF));
+   if(ma&0x00008000) PUTLE32(pdest, (ma&0xFFFF)    |(GETLE32(pdest)&0xFFFF0000));
+
+   return;
+  }
+ if((color&0xffff)==0    ) {PUTLE32(pdest, (GETLE32(pdest)&0xffff)|(((X32PSXCOL(r,g,b))|l)&0xffff0000));return;}
+ if((color&0xffff0000)==0) {PUTLE32(pdest, (GETLE32(pdest)&0xffff0000)|(((X32PSXCOL(r,g,b))|l)&0xffff));return;}
+
+ PUTLE32(pdest, (X32PSXCOL(r,g,b))|l);
+}
+
+////////////////////////////////////////////////////////////////////////
+
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG(unsigned short * pdest,unsigned short color)
+{
+ TexBlend16(pdest,color,g_m1,g_m2,g_m3,DrawSemiTrans,GlobalTextABR,bCheckMask,sSetMask);
+}
+
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG32(unsigned long * pdest,unsigned long color)
+{
+ TexBlend32(pdest,color,g_m1,g_m2,g_m3,DrawSemiTrans,GlobalTextABR,bCheckMask,lSetMask);
+}
+
+static __inline__ __attribute__((always_inline)) void GetTextureTransColGX(unsigned short * pdest,unsigned short color,short m1,short m2,short m3)
+{
+ TexBlend16(pdest,color,m1,m2,m3,DrawSemiTrans,GlobalTextABR,bCheckMask,sSetMask);
+}
+
+// Mode-specialised forms used by the drawers: tm < 0 reads the draw state,
+// tm 0..3 means semi-transparent with blend mode tm and no mask check.
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG_M(const int tm,unsigned short * pdest,unsigned short color)
+{
+ if(tm<0) GetTextureTransColG(pdest,color);
+ else     TexBlend16(pdest,color,g_m1,g_m2,g_m3,1,tm,0,sSetMask);
+}
+
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG32_M(const int tm,unsigned long * pdest,unsigned long color)
+{
+ if(tm<0) GetTextureTransColG32(pdest,color);
+ else     TexBlend32(pdest,color,g_m1,g_m2,g_m3,1,tm,0,lSetMask);
+}
+
+static __inline__ __attribute__((always_inline)) void GetTextureTransColGX_M(const int tm,unsigned short * pdest,unsigned short color,short m1,short m2,short m3)
+{
+ if(tm<0) GetTextureTransColGX(pdest,color,m1,m2,m3);
+ else     TexBlend16(pdest,color,m1,m2,m3,1,tm,0,sSetMask);
+}
+
+// the sprite versions are the same formulas
+#define GetTextureTransColG_SPR     GetTextureTransColG
+#define GetTextureTransColG32_SPR   GetTextureTransColG32
+#define GetTextureTransColG_SPR_M   GetTextureTransColG_M
+#define GetTextureTransColG32_SPR_M GetTextureTransColG32_M
+
+// Draw a polygon/sprite with a drawer body specialised for the current
+// mode: one copy per semi-transparency blend mode (the common slow case),
+// and the generic copy for opaque, mask-checked or dithered drawing.
+#define TEXMODE_DISPATCH(fn, ...) \
+ if(DrawSemiTrans && !bCheckMask && !iDither) \
+  { \
+   switch(GlobalTextABR) \
+    { \
+     case 0:  fn(__VA_ARGS__,0); return; \
+     case 1:  fn(__VA_ARGS__,1); return; \
+     case 2:  fn(__VA_ARGS__,2); return; \
+     default: fn(__VA_ARGS__,3); return; \
+    } \
+  } \
+ fn(__VA_ARGS__,-1);
+
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColG_S(unsigned short * pdest,unsigned short color) __attribute__ ((__pure__));
@@ -619,187 +871,10 @@ static __inline__ __attribute__((always_inline)) void GetTextureTransColG_S(unsi
 }
 
 ////////////////////////////////////////////////////////////////////////
-//__inline__ void GetTextureTransColG_SPR(unsigned short * pdest,unsigned short color) __attribute__ ((__pure__));
-static __inline__ __attribute__((always_inline)) void GetTextureTransColG_SPR(unsigned short * pdest,unsigned short color)
-{
- long r,g,b;unsigned short l;
 
- if(color==0) return;
-
- if(bCheckMask && (GETLE16(pdest) & 0x8000)) return;
-
- l=sSetMask|(color&0x8000);
-
- if(DrawSemiTrans && (color&0x8000))
-  {
-   // add xjsxjs197 start
-   unsigned short tmp = GETLE16(pdest);
-   // add xjsxjs197 end
-   if(GlobalTextABR==0)
-    {
-     unsigned short d;
-     d     =(tmp&0x7bde)>>1;
-     color =((color) &0x7bde)>>1;
-     r=(XCOL1(d))+((((XCOL1(color)))* g_m1)>>7);
-     b=(XCOL2(d))+((((XCOL2(color)))* g_m2)>>7);
-     g=(XCOL3(d))+((((XCOL3(color)))* g_m3)>>7);
-
-/*
-     r=(XCOL1(*pdest)>>1)+((((XCOL1(color))>>1)* g_m1)>>7);
-     b=(XCOL2(*pdest)>>1)+((((XCOL2(color))>>1)* g_m2)>>7);
-     g=(XCOL3(*pdest)>>1)+((((XCOL3(color))>>1)* g_m3)>>7);
-*/
-    }
-   else
-   if(GlobalTextABR==1)
-    {
-     r=(XCOL1(tmp))+((((XCOL1(color)))* g_m1)>>7);
-     b=(XCOL2(tmp))+((((XCOL2(color)))* g_m2)>>7);
-     g=(XCOL3(tmp))+((((XCOL3(color)))* g_m3)>>7);
-    }
-   else
-   if(GlobalTextABR==2)
-    {
-     r=(XCOL1(tmp))-((((XCOL1(color)))* g_m1)>>7);
-     b=(XCOL2(tmp))-((((XCOL2(color)))* g_m2)>>7);
-     g=(XCOL3(tmp))-((((XCOL3(color)))* g_m3)>>7);
-     if(r&0x80000000) r=0;
-     if(b&0x80000000) b=0;
-     if(g&0x80000000) g=0;
-    }
-   else
-    {
-#ifdef HALFBRIGHTMODE3
-     r=(XCOL1(tmp))+((((XCOL1(color))>>2)* g_m1)>>7);
-     b=(XCOL2(tmp))+((((XCOL2(color))>>2)* g_m2)>>7);
-     g=(XCOL3(tmp))+((((XCOL3(color))>>2)* g_m3)>>7);
-#else
-     r=(XCOL1(tmp))+((((XCOL1(color))>>1)* g_m1)>>7);
-     b=(XCOL2(tmp))+((((XCOL2(color))>>1)* g_m2)>>7);
-     g=(XCOL3(tmp))+((((XCOL3(color))>>1)* g_m3)>>7);
-#endif
-    }
-  }
- else
-  {
-   r=((XCOL1(color))* g_m1)>>7;
-   b=((XCOL2(color))* g_m2)>>7;
-   g=((XCOL3(color))* g_m3)>>7;
-  }
-
- if(r&0x7FFFFFE0) r=0x1f;
- if(b&0x7FFFFC00) b=0x3e0;
- if(g&0x7FFF8000) g=0x7c00;
-
- PUTLE16(pdest, (XPSXCOL(r,g,b))|l);
-}
 
 ////////////////////////////////////////////////////////////////////////
-//__inline__ void GetTextureTransColG32(unsigned long * pdest,unsigned long color) __attribute__ ((__pure__));
-static __inline__ __attribute__((always_inline)) void GetTextureTransColG32(unsigned long * pdest,unsigned long color)
-{
- long r,g,b,l;
 
- if(color==0) return;
-
- l=lSetMask|(color&0x80008000);
-
- if(DrawSemiTrans && (color&0x80008000))
-  {
-   // add xjsxjs197 start
-   unsigned long tmp = GETLE32(pdest);
-   // add xjsxjs197 end
-   if(GlobalTextABR==0)
-    {
-     r=((((X32TCOL1(tmp))+((X32COL1(color)) * g_m1))&0xFF00FF00)>>8);
-     b=((((X32TCOL2(tmp))+((X32COL2(color)) * g_m2))&0xFF00FF00)>>8);
-     g=((((X32TCOL3(tmp))+((X32COL3(color)) * g_m3))&0xFF00FF00)>>8);
-    }
-   else
-   if(GlobalTextABR==1)
-    {
-     r=(X32COL1(tmp))+(((((X32COL1(color)))* g_m1)&0xFF80FF80)>>7);
-     b=(X32COL2(tmp))+(((((X32COL2(color)))* g_m2)&0xFF80FF80)>>7);
-     g=(X32COL3(tmp))+(((((X32COL3(color)))* g_m3)&0xFF80FF80)>>7);
-    }
-   else
-   if(GlobalTextABR==2)
-    {
-     long t;
-     r=(((((X32COL1(color)))* g_m1)&0xFF80FF80)>>7);
-     t=(tmp&0x001f0000)-(r&0x003f0000); if(t&0x80000000) t=0;
-     r=(tmp&0x0000001f)-(r&0x0000003f); if(r&0x80000000) r=0;
-     r|=t;
-
-     b=(((((X32COL2(color)))* g_m2)&0xFF80FF80)>>7);
-     t=((tmp>>5)&0x001f0000)-(b&0x003f0000); if(t&0x80000000) t=0;
-     b=((tmp>>5)&0x0000001f)-(b&0x0000003f); if(b&0x80000000) b=0;
-     b|=t;
-
-     g=(((((X32COL3(color)))* g_m3)&0xFF80FF80)>>7);
-     t=((tmp>>10)&0x001f0000)-(g&0x003f0000); if(t&0x80000000) t=0;
-     g=((tmp>>10)&0x0000001f)-(g&0x0000003f); if(g&0x80000000) g=0;
-     g|=t;
-    }
-   else
-    {
-#ifdef HALFBRIGHTMODE3
-     r=(X32COL1(tmp))+(((((X32BCOL1(color))>>2)* g_m1)&0xFF80FF80)>>7);
-     b=(X32COL2(tmp))+(((((X32BCOL2(color))>>2)* g_m2)&0xFF80FF80)>>7);
-     g=(X32COL3(tmp))+(((((X32BCOL3(color))>>2)* g_m3)&0xFF80FF80)>>7);
-#else
-     r=(X32COL1(tmp))+(((((X32ACOL1(color))>>1)* g_m1)&0xFF80FF80)>>7);
-     b=(X32COL2(tmp))+(((((X32ACOL2(color))>>1)* g_m2)&0xFF80FF80)>>7);
-     g=(X32COL3(tmp))+(((((X32ACOL3(color))>>1)* g_m3)&0xFF80FF80)>>7);
-#endif
-    }
-
-   if(!(color&0x8000))
-    {
-     r=(r&0xffff0000)|((((X32COL1(color))* g_m1)&0x0000FF80)>>7);
-     b=(b&0xffff0000)|((((X32COL2(color))* g_m2)&0x0000FF80)>>7);
-     g=(g&0xffff0000)|((((X32COL3(color))* g_m3)&0x0000FF80)>>7);
-    }
-   if(!(color&0x80000000))
-    {
-     r=(r&0xffff)|((((X32COL1(color))* g_m1)&0xFF800000)>>7);
-     b=(b&0xffff)|((((X32COL2(color))* g_m2)&0xFF800000)>>7);
-     g=(g&0xffff)|((((X32COL3(color))* g_m3)&0xFF800000)>>7);
-    }
-
-  }
- else
-  {
-   r=(((X32COL1(color))* g_m1)&0xFF80FF80)>>7;
-   b=(((X32COL2(color))* g_m2)&0xFF80FF80)>>7;
-   g=(((X32COL3(color))* g_m3)&0xFF80FF80)>>7;
-  }
-
- if(r&0x7FE00000) r=0x1f0000|(r&0xFFFF);
- if(r&0x7FE0)     r=0x1f    |(r&0xFFFF0000);
- if(b&0x7FE00000) b=0x1f0000|(b&0xFFFF);
- if(b&0x7FE0)     b=0x1f    |(b&0xFFFF0000);
- if(g&0x7FE00000) g=0x1f0000|(g&0xFFFF);
- if(g&0x7FE0)     g=0x1f    |(g&0xFFFF0000);
-
- if(bCheckMask)
-  {
-   unsigned long ma=GETLE32(pdest);
-
-   PUTLE32(pdest, (X32PSXCOL(r,g,b))|l);
-
-   if((color&0xffff)==0    ) PUTLE32(pdest, (ma&0xffff)|(GETLE32(pdest)&0xffff0000));
-   if((color&0xffff0000)==0) PUTLE32(pdest, (ma&0xffff0000)|(GETLE32(pdest)&0xffff));
-   if(ma&0x80000000) PUTLE32(pdest, (ma&0xFFFF0000)|(GETLE32(pdest)&0xFFFF));
-   if(ma&0x00008000) PUTLE32(pdest, (ma&0xFFFF)    |(GETLE32(pdest)&0xFFFF0000));
-
-   return;
-  }
- if((color&0xffff)==0    ) {PUTLE32(pdest, (GETLE32(pdest)&0xffff)|(((X32PSXCOL(r,g,b))|l)&0xffff0000));return;}
- if((color&0xffff0000)==0) {PUTLE32(pdest, (GETLE32(pdest)&0xffff0000)|(((X32PSXCOL(r,g,b))|l)&0xffff));return;}
-
- PUTLE32(pdest, (X32PSXCOL(r,g,b))|l);
-}
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColG32_S(unsigned long * pdest,unsigned long color) __attribute__ ((__pure__));
@@ -827,109 +902,7 @@ static __inline__ __attribute__((always_inline)) void GetTextureTransColG32_S(un
 }
 
 ////////////////////////////////////////////////////////////////////////
-//__inline__ void GetTextureTransColG32_SPR(unsigned long * pdest,unsigned long color) __attribute__ ((__pure__));
-static __inline__ __attribute__((always_inline)) void GetTextureTransColG32_SPR(unsigned long * pdest,unsigned long color)
-{
- long r,g,b;
 
- if(color==0) return;
-
- if(DrawSemiTrans && (color&0x80008000))
-  {
-   // add xjsxjs197 start
-   unsigned long tmp = GETLE32(pdest);
-   // add xjsxjs197 end
-   if(GlobalTextABR==0)
-    {
-     r=((((X32TCOL1(tmp))+((X32COL1(color)) * g_m1))&0xFF00FF00)>>8);
-     b=((((X32TCOL2(tmp))+((X32COL2(color)) * g_m2))&0xFF00FF00)>>8);
-     g=((((X32TCOL3(tmp))+((X32COL3(color)) * g_m3))&0xFF00FF00)>>8);
-    }
-   else
-   if(GlobalTextABR==1)
-    {
-     r=(X32COL1(tmp))+(((((X32COL1(color)))* g_m1)&0xFF80FF80)>>7);
-     b=(X32COL2(tmp))+(((((X32COL2(color)))* g_m2)&0xFF80FF80)>>7);
-     g=(X32COL3(tmp))+(((((X32COL3(color)))* g_m3)&0xFF80FF80)>>7);
-    }
-   else
-   if(GlobalTextABR==2)
-    {
-     long t;
-     r=(((((X32COL1(color)))* g_m1)&0xFF80FF80)>>7);
-     t=(tmp&0x001f0000)-(r&0x003f0000); if(t&0x80000000) t=0;
-     r=(tmp&0x0000001f)-(r&0x0000003f); if(r&0x80000000) r=0;
-     r|=t;
-
-     b=(((((X32COL2(color)))* g_m2)&0xFF80FF80)>>7);
-     t=((tmp>>5)&0x001f0000)-(b&0x003f0000); if(t&0x80000000) t=0;
-     b=((tmp>>5)&0x0000001f)-(b&0x0000003f); if(b&0x80000000) b=0;
-     b|=t;
-
-     g=(((((X32COL3(color)))* g_m3)&0xFF80FF80)>>7);
-     t=((tmp>>10)&0x001f0000)-(g&0x003f0000); if(t&0x80000000) t=0;
-     g=((tmp>>10)&0x0000001f)-(g&0x0000003f); if(g&0x80000000) g=0;
-     g|=t;
-    }
-   else
-    {
-#ifdef HALFBRIGHTMODE3
-     r=(X32COL1(tmp))+(((((X32BCOL1(color))>>2)* g_m1)&0xFF80FF80)>>7);
-     b=(X32COL2(tmp))+(((((X32BCOL2(color))>>2)* g_m2)&0xFF80FF80)>>7);
-     g=(X32COL3(tmp))+(((((X32BCOL3(color))>>2)* g_m3)&0xFF80FF80)>>7);
-#else
-     r=(X32COL1(tmp))+(((((X32ACOL1(color))>>1)* g_m1)&0xFF80FF80)>>7);
-     b=(X32COL2(tmp))+(((((X32ACOL2(color))>>1)* g_m2)&0xFF80FF80)>>7);
-     g=(X32COL3(tmp))+(((((X32ACOL3(color))>>1)* g_m3)&0xFF80FF80)>>7);
-#endif
-    }
-
-   if(!(color&0x8000))
-    {
-     r=(r&0xffff0000)|((((X32COL1(color))* g_m1)&0x0000FF80)>>7);
-     b=(b&0xffff0000)|((((X32COL2(color))* g_m2)&0x0000FF80)>>7);
-     g=(g&0xffff0000)|((((X32COL3(color))* g_m3)&0x0000FF80)>>7);
-    }
-   if(!(color&0x80000000))
-    {
-     r=(r&0xffff)|((((X32COL1(color))* g_m1)&0xFF800000)>>7);
-     b=(b&0xffff)|((((X32COL2(color))* g_m2)&0xFF800000)>>7);
-     g=(g&0xffff)|((((X32COL3(color))* g_m3)&0xFF800000)>>7);
-    }
-
-  }
- else
-  {
-   r=(((X32COL1(color))* g_m1)&0xFF80FF80)>>7;
-   b=(((X32COL2(color))* g_m2)&0xFF80FF80)>>7;
-   g=(((X32COL3(color))* g_m3)&0xFF80FF80)>>7;
-  }
-
- if(r&0x7FE00000) r=0x1f0000|(r&0xFFFF);
- if(r&0x7FE0)     r=0x1f    |(r&0xFFFF0000);
- if(b&0x7FE00000) b=0x1f0000|(b&0xFFFF);
- if(b&0x7FE0)     b=0x1f    |(b&0xFFFF0000);
- if(g&0x7FE00000) g=0x1f0000|(g&0xFFFF);
- if(g&0x7FE0)     g=0x1f    |(g&0xFFFF0000);
-
- if(bCheckMask)
-  {
-   unsigned long ma=GETLE32(pdest);
-
-   PUTLE32(pdest, (X32PSXCOL(r,g,b))|lSetMask|(color&0x80008000));
-
-   if((color&0xffff)==0    ) PUTLE32(pdest, (ma&0xffff)|(GETLE32(pdest)&0xffff0000));
-   if((color&0xffff0000)==0) PUTLE32(pdest, (ma&0xffff0000)|(GETLE32(pdest)&0xffff));
-   if(ma&0x80000000) PUTLE32(pdest, (ma&0xFFFF0000)|(GETLE32(pdest)&0xFFFF));
-   if(ma&0x00008000) PUTLE32(pdest, (ma&0xFFFF)    |(GETLE32(pdest)&0xFFFF0000));
-
-   return;
-  }
- if((color&0xffff)==0    ) {PUTLE32(pdest, (GETLE32(pdest)&0xffff)|(((X32PSXCOL(r,g,b))|lSetMask|(color&0x80008000))&0xffff0000));return;}
- if((color&0xffff0000)==0) {PUTLE32(pdest, (GETLE32(pdest)&0xffff0000)|(((X32PSXCOL(r,g,b))|lSetMask|(color&0x80008000))&0xffff));return;}
-
- PUTLE32(pdest, (X32PSXCOL(r,g,b))|lSetMask|(color&0x80008000));
-}
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColGX_Dither(unsigned short * pdest,unsigned short color,long m1,long m2,long m3) __attribute__ ((__pure__));
@@ -1006,79 +979,7 @@ __inline__ void GetTextureTransColGX_Dither(unsigned short * pdest,unsigned shor
 }
 
 ////////////////////////////////////////////////////////////////////////
-//__inline__ void GetTextureTransColGX(unsigned short * pdest,unsigned short color,short m1,short m2,short m3) __attribute__ ((__pure__));
-static __inline__ __attribute__((always_inline)) void GetTextureTransColGX(unsigned short * pdest,unsigned short color,short m1,short m2,short m3)
-{
- long r,g,b;unsigned short l;
 
- if(color==0) return;
-
- if(bCheckMask && (*pdest & HOST2LE16(0x8000))) return;
-
- l=sSetMask|(color&0x8000);
-
- if(DrawSemiTrans && (color&0x8000))
-  {
-   // add xjsxjs197 start
-   unsigned short tmp = GETLE16(pdest);
-   // add xjsxjs197 end
-   if(GlobalTextABR==0)
-    {
-     unsigned short d;
-     d     =(tmp&0x7bde)>>1;
-     color =((color) &0x7bde)>>1;
-     r=(XCOL1(d))+((((XCOL1(color)))* m1)>>7);
-     b=(XCOL2(d))+((((XCOL2(color)))* m2)>>7);
-     g=(XCOL3(d))+((((XCOL3(color)))* m3)>>7);
-/*
-     r=(XCOL1(*pdest)>>1)+((((XCOL1(color))>>1)* m1)>>7);
-     b=(XCOL2(*pdest)>>1)+((((XCOL2(color))>>1)* m2)>>7);
-     g=(XCOL3(*pdest)>>1)+((((XCOL3(color))>>1)* m3)>>7);
-*/
-    }
-   else
-   if(GlobalTextABR==1)
-    {
-     r=(XCOL1(tmp))+((((XCOL1(color)))* m1)>>7);
-     b=(XCOL2(tmp))+((((XCOL2(color)))* m2)>>7);
-     g=(XCOL3(tmp))+((((XCOL3(color)))* m3)>>7);
-    }
-   else
-   if(GlobalTextABR==2)
-    {
-     r=(XCOL1(tmp))-((((XCOL1(color)))* m1)>>7);
-     b=(XCOL2(tmp))-((((XCOL2(color)))* m2)>>7);
-     g=(XCOL3(tmp))-((((XCOL3(color)))* m3)>>7);
-     if(r&0x80000000) r=0;
-     if(b&0x80000000) b=0;
-     if(g&0x80000000) g=0;
-    }
-   else
-    {
-#ifdef HALFBRIGHTMODE3
-     r=(XCOL1(tmp))+((((XCOL1(color))>>2)* m1)>>7);
-     b=(XCOL2(tmp))+((((XCOL2(color))>>2)* m2)>>7);
-     g=(XCOL3(tmp))+((((XCOL3(color))>>2)* m3)>>7);
-#else
-     r=(XCOL1(tmp))+((((XCOL1(color))>>1)* m1)>>7);
-     b=(XCOL2(tmp))+((((XCOL2(color))>>1)* m2)>>7);
-     g=(XCOL3(tmp))+((((XCOL3(color))>>1)* m3)>>7);
-#endif
-    }
-  }
- else
-  {
-   r=((XCOL1(color))* m1)>>7;
-   b=((XCOL2(color))* m2)>>7;
-   g=((XCOL3(color))* m3)>>7;
-  }
-
- if(r&0x7FFFFFE0) r=0x1f;
- if(b&0x7FFFFC00) b=0x3e0;
- if(g&0x7FFF8000) g=0x7c00;
-
- PUTLE16(pdest, (XPSXCOL(r,g,b))|l);
-}
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColGX_S(unsigned short * pdest,unsigned short color,short m1,short m2,short m3) __attribute__ ((__pure__));
@@ -1134,6 +1035,7 @@ static __inline__ __attribute__((always_inline)) void GetTextureTransColGX32_S(u
 void FillSoftwareAreaTrans(short x0,short y0,short x1, // FILL AREA TRANS
                       short y1,unsigned short col)
 {
+ SoftSnapshotState();
  short j,i,dx,dy;
 
  if(y0>y1) return;
@@ -1224,6 +1126,7 @@ readdatamem 0x00008000 1
 void FillSoftwareArea(short x0,short y0,short x1,      // FILL AREA (BLK FILL)
                       short y1,unsigned short col)     // no draw area check here!
 {
+ SoftSnapshotState();
  short j,i,dx,dy;
 
  if(y0>y1) return;
@@ -2732,6 +2635,7 @@ static __inline__ void drawPoly3Fi(short x1,short y1,short x2,short y2,short x3,
 
 void drawPoly3F(long rgb)
 {
+ SoftSnapshotState();
  PROF_POLY3();
  drawPoly3Fi(lx0,ly0,lx1,ly1,lx2,ly2,rgb);
 }
@@ -2750,6 +2654,7 @@ void drawPoly4F_TRI(long rgb)
 
 void drawPoly4F(long rgb)
 {
+ SoftSnapshotState();
  int i,j,xmin,xmax,ymin,ymax;
  unsigned short color;unsigned long lcolor;
 
@@ -2810,7 +2715,7 @@ void drawPoly4F(long rgb)
 // POLY 3/4 F-SHADED TEX PAL 4
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TEx4(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY)
+static __inline__ __attribute__((always_inline)) void drawPoly3TEx4_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long difX, difY,difX2, difY2;
@@ -2843,7 +2748,7 @@ void drawPoly3TEx4(short x1, short y1, short x2, short y2, short x3, short y3, s
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -2919,7 +2824,7 @@ void drawPoly3TEx4(short x1, short y1, short x2, short y2, short x3, short y3, s
                     (XAdjust>>1)];
        tC2=(tC2>>((XAdjust&1)<<2))&0xf;
 
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[clutP+tC1])|
            ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
 
@@ -2932,7 +2837,7 @@ void drawPoly3TEx4(short x1, short y1, short x2, short y2, short x3, short y3, s
        tC1 = src[((posY>>5)&0xFFFFF800)+
                     (XAdjust>>1)];
        tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       GetTextureTransColG(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
       }
     }
    if(NextRow_FT())
@@ -2942,9 +2847,14 @@ void drawPoly3TEx4(short x1, short y1, short x2, short y2, short x3, short y3, s
   }
 }
 
+void drawPoly3TEx4(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY)
+{
+ TEXMODE_DISPATCH(drawPoly3TEx4_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, clX, clY)
+}
+
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TEx4_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY)
+static __inline__ __attribute__((always_inline)) void drawPoly3TEx4_TW_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long difX, difY,difX2, difY2;
@@ -2976,7 +2886,7 @@ void drawPoly3TEx4_TW(short x1, short y1, short x2, short y2, short x3, short y3
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -3056,7 +2966,7 @@ void drawPoly3TEx4_TW(short x1, short y1, short x2, short y2, short x3, short y3
                     YAdjust+(XAdjust>>1)];
        tC2=(tC2>>((XAdjust&1)<<2))&0xf;
 
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[clutP+tC1])|
            ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
 
@@ -3069,7 +2979,7 @@ void drawPoly3TEx4_TW(short x1, short y1, short x2, short y2, short x3, short y3
        tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
                     YAdjust+(XAdjust>>1)];
        tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       GetTextureTransColG(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
       }
     }
    if(NextRow_FT())
@@ -3077,6 +2987,11 @@ void drawPoly3TEx4_TW(short x1, short y1, short x2, short y2, short x3, short y3
      return;
     }
   }
+}
+
+void drawPoly3TEx4_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY)
+{
+ TEXMODE_DISPATCH(drawPoly3TEx4_TW_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, clX, clY)
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -3097,7 +3012,7 @@ void drawPoly4TEx4_TRI(short x1, short y1, short x2, short y2, short x3, short y
 
 // more exact:
 
-void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
+static __inline__ __attribute__((always_inline)) void drawPoly4TEx4_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -3126,7 +3041,7 @@ void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, short y3, s
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -3140,8 +3055,8 @@ void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, short y3, s
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        difX2=difX<<1;
        difY2=difY<<1;
 
@@ -3194,8 +3109,8 @@ void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, short y3, s
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -3213,7 +3128,7 @@ void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, short y3, s
                      (XAdjust>>1)];
        tC2=(tC2>>((XAdjust&1)<<2))&0xf;
 
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1])|
             ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
        posX+=difX2;
@@ -3225,154 +3140,164 @@ void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, short y3, s
        tC1 = psxVub[((posY>>5)&0xFFFFF800)+YAdjust+
                     (XAdjust>>1)];
        tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       GetTextureTransColG(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
       }
     }
    if(NextRow_FT4()) return;
   }
 }
 
+void drawPoly4TEx4(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
+{
+ TEXMODE_DISPATCH(drawPoly4TEx4_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4, clX, clY)
+}
+
 ////////////////////////////////////////////////////////////////////////
+
+static __inline__ __attribute__((always_inline)) void drawPoly4TEx4_TW_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY, const int tm)
+{
+ long num;
+ long i,j,xmin,xmax,ymin,ymax;
+ long difX, difY, difX2, difY2;
+ long posX,posY,YAdjust,clutP,XAdjust;
+ short tC1,tC2;
+
+ if(x1>drawW && x2>drawW && x3>drawW && x4>drawW) return;
+ if(y1>drawH && y2>drawH && y3>drawH && y4>drawH) return;
+ if(x1<drawX && x2<drawX && x3<drawX && x4<drawX) return;
+ if(y1<drawY && y2<drawY && y3<drawY && y4<drawY) return;
+ if(drawY>=drawH) return;
+ if(drawX>=drawW) return;
+
+ if(!SetupSections_FT4(x1,y1,x2,y2,x3,y3,x4,y4,tx1,ty1,tx2,ty2,tx3,ty3,tx4,ty4)) return;
+
+ ymax=Ymax;
+
+ for(ymin=Ymin;ymin<drawY;ymin++)
+  if(NextRow_FT4()) return;
+
+ clutP=(clY<<10)+clX;
+
+ YAdjust=((GlobalTextAddrY)<<11)+(GlobalTextAddrX<<1);
+ YAdjust+=(TWin.Position.y0<<11)+(TWin.Position.x0>>1);
+
+#ifdef FASTSOLID
+
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
+  {
+   for (i=ymin;i<=ymax;i++)
+    {
+     xmin=(left_x >> 16);
+     xmax=(right_x >> 16);
+
+     if(xmax>=xmin)
+      {
+       posX=left_u;
+       posY=left_v;
+
+       num=(xmax-xmin);
+       if(num==0) num=1;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
+       difX2=difX<<1;
+       difY2=difY<<1;
+
+       if(xmin<drawX)
+        {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
+       xmax--;if(drawW<xmax) xmax=drawW;
+
+       for(j=xmin;j<xmax;j+=2)
+        {
+         XAdjust=(posX>>16) & (TWin.Position.x1-1);
+         tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
+                      YAdjust+(XAdjust>>1)];
+         tC1=(tC1>>((XAdjust&1)<<2))&0xf;
+         XAdjust=((posX+difX)>>16) & (TWin.Position.x1-1);
+         tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
+                      YAdjust+(XAdjust>>1)];
+         tC2=(tC2>>((XAdjust&1)<<2))&0xf;
+
+         GetTextureTransColG32_S((unsigned long *)&psxVuw[(i<<10)+j],
+              GETLE16(&psxVuw[clutP+tC1])|
+              ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
+         posX+=difX2;
+         posY+=difY2;
+        }
+       if(j==xmax)
+        {
+         XAdjust=(posX>>16) & (TWin.Position.x1-1);
+         tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
+                      YAdjust+(XAdjust>>1)];
+         tC1=(tC1>>((XAdjust&1)<<2))&0xf;
+         GetTextureTransColG_S(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+        }
+      }
+     if(NextRow_FT4()) return;
+    }
+   return;
+  }
+
+#endif
+
+ for (i=ymin;i<=ymax;i++)
+  {
+   xmin=(left_x >> 16);
+   xmax=(right_x >> 16);
+
+   if(xmax>=xmin)
+    {
+     posX=left_u;
+     posY=left_v;
+
+     num=(xmax-xmin);
+     if(num==0) num=1;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
+     difX2=difX<<1;
+     difY2=difY<<1;
+
+     if(xmin<drawX)
+      {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
+     xmax--;if(drawW<xmax) xmax=drawW;
+
+     for(j=xmin;j<xmax;j+=2)
+      {
+       XAdjust=(posX>>16) & (TWin.Position.x1-1);
+       tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
+                    YAdjust+(XAdjust>>1)];
+       tC1=(tC1>>((XAdjust&1)<<2))&0xf;
+       XAdjust=((posX+difX)>>16) & (TWin.Position.x1-1);
+       tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
+                    YAdjust+(XAdjust>>1)];
+       tC2=(tC2>>((XAdjust&1)<<2))&0xf;
+
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
+            GETLE16(&psxVuw[clutP+tC1])|
+            ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
+       posX+=difX2;
+       posY+=difY2;
+      }
+     if(j==xmax)
+      {
+       XAdjust=(posX>>16) & (TWin.Position.x1-1);
+       tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
+                    YAdjust+(XAdjust>>1)];
+       tC1=(tC1>>((XAdjust&1)<<2))&0xf;
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+      }
+    }
+   if(NextRow_FT4()) return;
+  }
+}
 
 void drawPoly4TEx4_TW(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
 {
- long num;
- long i,j,xmin,xmax,ymin,ymax;
- long difX, difY, difX2, difY2;
- long posX,posY,YAdjust,clutP,XAdjust;
- short tC1,tC2;
-
- if(x1>drawW && x2>drawW && x3>drawW && x4>drawW) return;
- if(y1>drawH && y2>drawH && y3>drawH && y4>drawH) return;
- if(x1<drawX && x2<drawX && x3<drawX && x4<drawX) return;
- if(y1<drawY && y2<drawY && y3<drawY && y4<drawY) return;
- if(drawY>=drawH) return;
- if(drawX>=drawW) return;
-
- if(!SetupSections_FT4(x1,y1,x2,y2,x3,y3,x4,y4,tx1,ty1,tx2,ty2,tx3,ty3,tx4,ty4)) return;
-
- ymax=Ymax;
-
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_FT4()) return;
-
- clutP=(clY<<10)+clX;
-
- YAdjust=((GlobalTextAddrY)<<11)+(GlobalTextAddrX<<1);
- YAdjust+=(TWin.Position.y0<<11)+(TWin.Position.x0>>1);
-
-#ifdef FASTSOLID
-
- if(!bCheckMask && !DrawSemiTrans)
-  {
-   for (i=ymin;i<=ymax;i++)
-    {
-     xmin=(left_x >> 16);
-     xmax=(right_x >> 16);
-
-     if(xmax>=xmin)
-      {
-       posX=left_u;
-       posY=left_v;
-
-       num=(xmax-xmin);
-       if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
-       difX2=difX<<1;
-       difY2=difY<<1;
-
-       if(xmin<drawX)
-        {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
-       xmax--;if(drawW<xmax) xmax=drawW;
-
-       for(j=xmin;j<xmax;j+=2)
-        {
-         XAdjust=(posX>>16) & (TWin.Position.x1-1);
-         tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
-                      YAdjust+(XAdjust>>1)];
-         tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-         XAdjust=((posX+difX)>>16) & (TWin.Position.x1-1);
-         tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
-                      YAdjust+(XAdjust>>1)];
-         tC2=(tC2>>((XAdjust&1)<<2))&0xf;
-
-         GetTextureTransColG32_S((unsigned long *)&psxVuw[(i<<10)+j],
-              GETLE16(&psxVuw[clutP+tC1])|
-              ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
-         posX+=difX2;
-         posY+=difY2;
-        }
-       if(j==xmax)
-        {
-         XAdjust=(posX>>16) & (TWin.Position.x1-1);
-         tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
-                      YAdjust+(XAdjust>>1)];
-         tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-         GetTextureTransColG_S(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
-        }
-      }
-     if(NextRow_FT4()) return;
-    }
-   return;
-  }
-
-#endif
-
- for (i=ymin;i<=ymax;i++)
-  {
-   xmin=(left_x >> 16);
-   xmax=(right_x >> 16);
-
-   if(xmax>=xmin)
-    {
-     posX=left_u;
-     posY=left_v;
-
-     num=(xmax-xmin);
-     if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
-     difX2=difX<<1;
-     difY2=difY<<1;
-
-     if(xmin<drawX)
-      {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
-     xmax--;if(drawW<xmax) xmax=drawW;
-
-     for(j=xmin;j<xmax;j+=2)
-      {
-       XAdjust=(posX>>16) & (TWin.Position.x1-1);
-       tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
-                    YAdjust+(XAdjust>>1)];
-       tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       XAdjust=((posX+difX)>>16) & (TWin.Position.x1-1);
-       tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
-                    YAdjust+(XAdjust>>1)];
-       tC2=(tC2>>((XAdjust&1)<<2))&0xf;
-
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
-            GETLE16(&psxVuw[clutP+tC1])|
-            ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
-       posX+=difX2;
-       posY+=difY2;
-      }
-     if(j==xmax)
-      {
-       XAdjust=(posX>>16) & (TWin.Position.x1-1);
-       tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
-                    YAdjust+(XAdjust>>1)];
-       tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       GetTextureTransColG(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
-      }
-    }
-   if(NextRow_FT4()) return;
-  }
+ TEXMODE_DISPATCH(drawPoly4TEx4_TW_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4, clX, clY)
 }
 
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly4TEx4_TW_S(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
+static __inline__ __attribute__((always_inline)) void drawPoly4TEx4_TW_S_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -3401,7 +3326,7 @@ void drawPoly4TEx4_TW_S(short x1, short y1, short x2, short y2, short x3, short 
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -3415,8 +3340,8 @@ void drawPoly4TEx4_TW_S(short x1, short y1, short x2, short y2, short x3, short 
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        difX2=difX<<1;
        difY2=difY<<1;
 
@@ -3469,8 +3394,8 @@ void drawPoly4TEx4_TW_S(short x1, short y1, short x2, short y2, short x3, short 
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -3489,7 +3414,7 @@ void drawPoly4TEx4_TW_S(short x1, short y1, short x2, short y2, short x3, short 
                     YAdjust+(XAdjust>>1)];
        tC2=(tC2>>((XAdjust&1)<<2))&0xf;
 
-       GetTextureTransColG32_SPR((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_SPR_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1])|
             ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
        posX+=difX2;
@@ -3501,17 +3426,22 @@ void drawPoly4TEx4_TW_S(short x1, short y1, short x2, short y2, short x3, short 
        tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
                     YAdjust+(XAdjust>>1)];
        tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       GetTextureTransColG_SPR(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+       GetTextureTransColG_SPR_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
       }
     }
    if(NextRow_FT4()) return;
   }
+}
+
+void drawPoly4TEx4_TW_S(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
+{
+ TEXMODE_DISPATCH(drawPoly4TEx4_TW_S_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4, clX, clY)
 }
 ////////////////////////////////////////////////////////////////////////
 // POLY 3 F-SHADED TEX PAL 8
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TEx8(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY)
+static __inline__ __attribute__((always_inline)) void drawPoly3TEx8_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long difX, difY,difX2, difY2;
@@ -3541,7 +3471,7 @@ void drawPoly3TEx8(short x1, short y1, short x2, short y2, short x3, short y3, s
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -3604,7 +3534,7 @@ void drawPoly3TEx8(short x1, short y1, short x2, short y2, short x3, short y3, s
        tC1 = psxVub[((posY>>5)&0xFFFFF800)+YAdjust+(posX>>16)];
        tC2 = psxVub[(((posY+difY)>>5)&0xFFFFF800)+YAdjust+
                     ((posX+difX)>>16)];
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[clutP+tC1])|
            ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
        posX+=difX2;
@@ -3614,7 +3544,7 @@ void drawPoly3TEx8(short x1, short y1, short x2, short y2, short x3, short y3, s
      if(j==xmax)
       {
        tC1 = psxVub[((posY>>5)&0xFFFFF800)+YAdjust+(posX>>16)];
-       GetTextureTransColG(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
       }
 
     }
@@ -3625,9 +3555,14 @@ void drawPoly3TEx8(short x1, short y1, short x2, short y2, short x3, short y3, s
   }
 }
 
+void drawPoly3TEx8(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY)
+{
+ TEXMODE_DISPATCH(drawPoly3TEx8_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, clX, clY)
+}
+
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TEx8_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY)
+static __inline__ __attribute__((always_inline)) void drawPoly3TEx8_TW_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long difX, difY,difX2, difY2;
@@ -3658,7 +3593,7 @@ void drawPoly3TEx8_TW(short x1, short y1, short x2, short y2, short x3, short y3
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -3726,7 +3661,7 @@ void drawPoly3TEx8_TW(short x1, short y1, short x2, short y2, short x3, short y3
                     YAdjust+((posX>>16) & (TWin.Position.x1-1))];
        tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
                     YAdjust+(((posX+difX)>>16) & (TWin.Position.x1-1))];
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[clutP+tC1])|
            ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
        posX+=difX2;
@@ -3737,7 +3672,7 @@ void drawPoly3TEx8_TW(short x1, short y1, short x2, short y2, short x3, short y3
       {
        tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
                     YAdjust+((posX>>16) & (TWin.Position.x1-1))];
-       GetTextureTransColG(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
       }
 
     }
@@ -3746,6 +3681,11 @@ void drawPoly3TEx8_TW(short x1, short y1, short x2, short y2, short x3, short y3
      return;
     }
   }
+}
+
+void drawPoly3TEx8_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,short clX, short clY)
+{
+ TEXMODE_DISPATCH(drawPoly3TEx8_TW_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, clX, clY)
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -3767,7 +3707,7 @@ void drawPoly4TEx8_TRI(short x1, short y1, short x2, short y2, short x3, short y
 
 // more exact:
 
-void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
+static __inline__ __attribute__((always_inline)) void drawPoly4TEx8_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -3795,7 +3735,7 @@ void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, short y3, s
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -3809,8 +3749,8 @@ void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, short y3, s
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        difX2=difX<<1;
        difY2=difY<<1;
 
@@ -3854,8 +3794,8 @@ void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, short y3, s
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -3868,7 +3808,7 @@ void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, short y3, s
        tC1 = psxVub[((posY>>5)&0xFFFFF800)+YAdjust+(posX>>16)];
        tC2 = psxVub[(((posY+difY)>>5)&0xFFFFF800)+YAdjust+
                      ((posX+difX)>>16)];
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1])|
             ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
        posX+=difX2;
@@ -3877,141 +3817,151 @@ void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, short y3, s
      if(j==xmax)
       {
        tC1 = psxVub[((posY>>5)&0xFFFFF800)+YAdjust+(posX>>16)];
-       GetTextureTransColG(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
       }
     }
    if(NextRow_FT4()) return;
   }
 }
 
+void drawPoly4TEx8(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
+{
+ TEXMODE_DISPATCH(drawPoly4TEx8_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4, clX, clY)
+}
+
 ////////////////////////////////////////////////////////////////////////
+
+static __inline__ __attribute__((always_inline)) void drawPoly4TEx8_TW_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY, const int tm)
+{
+ long num;
+ long i,j,xmin,xmax,ymin,ymax;
+ long difX, difY, difX2, difY2;
+ long posX,posY,YAdjust,clutP;
+ short tC1,tC2;
+
+ if(x1>drawW && x2>drawW && x3>drawW && x4>drawW) return;
+ if(y1>drawH && y2>drawH && y3>drawH && y4>drawH) return;
+ if(x1<drawX && x2<drawX && x3<drawX && x4<drawX) return;
+ if(y1<drawY && y2<drawY && y3<drawY && y4<drawY) return;
+ if(drawY>=drawH) return;
+ if(drawX>=drawW) return;
+
+ if(!SetupSections_FT4(x1,y1,x2,y2,x3,y3,x4,y4,tx1,ty1,tx2,ty2,tx3,ty3,tx4,ty4)) return;
+
+ ymax=Ymax;
+
+ for(ymin=Ymin;ymin<drawY;ymin++)
+  if(NextRow_FT4()) return;
+
+ clutP=(clY<<10)+clX;
+
+ YAdjust=((GlobalTextAddrY)<<11)+(GlobalTextAddrX<<1);
+ YAdjust+=(TWin.Position.y0<<11)+(TWin.Position.x0);
+
+#ifdef FASTSOLID
+
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
+  {
+   for (i=ymin;i<=ymax;i++)
+    {
+     xmin=(left_x >> 16);
+     xmax=(right_x >> 16);
+
+     if(xmax>=xmin)
+      {
+       posX=left_u;
+       posY=left_v;
+
+       num=(xmax-xmin);
+       if(num==0) num=1;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
+       difX2=difX<<1;
+       difY2=difY<<1;
+
+       if(xmin<drawX)
+        {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
+       xmax--;if(drawW<xmax) xmax=drawW;
+
+       for(j=xmin;j<xmax;j+=2)
+        {
+         tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
+                      YAdjust+((posX>>16) & (TWin.Position.x1-1))];
+         tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
+                      YAdjust+(((posX+difX)>>16) & (TWin.Position.x1-1))];
+         GetTextureTransColG32_S((unsigned long *)&psxVuw[(i<<10)+j],
+              GETLE16(&psxVuw[clutP+tC1])|
+              ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
+         posX+=difX2;
+         posY+=difY2;
+        }
+       if(j==xmax)
+        {
+         tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
+                      YAdjust+((posX>>16) & (TWin.Position.x1-1))];
+         GetTextureTransColG_S(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+        }
+      }
+     if(NextRow_FT4()) return;
+    }
+   return;
+  }
+
+#endif
+
+
+ for (i=ymin;i<=ymax;i++)
+  {
+   xmin=(left_x >> 16);
+   xmax=(right_x >> 16);
+
+   if(xmax>=xmin)
+    {
+     posX=left_u;
+     posY=left_v;
+
+     num=(xmax-xmin);
+     if(num==0) num=1;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
+     difX2=difX<<1;
+     difY2=difY<<1;
+
+     if(xmin<drawX)
+      {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
+     xmax--;if(drawW<xmax) xmax=drawW;
+
+     for(j=xmin;j<xmax;j+=2)
+      {
+       tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
+                    YAdjust+((posX>>16) & (TWin.Position.x1-1))];
+       tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
+                     YAdjust+(((posX+difX)>>16) & (TWin.Position.x1-1))];
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
+            GETLE16(&psxVuw[clutP+tC1])|
+            ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
+       posX+=difX2;
+       posY+=difY2;
+      }
+     if(j==xmax)
+      {
+       tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
+                    YAdjust+((posX>>16) & (TWin.Position.x1-1))];
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+      }
+    }
+   if(NextRow_FT4()) return;
+  }
+}
 
 void drawPoly4TEx8_TW(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
 {
- long num;
- long i,j,xmin,xmax,ymin,ymax;
- long difX, difY, difX2, difY2;
- long posX,posY,YAdjust,clutP;
- short tC1,tC2;
-
- if(x1>drawW && x2>drawW && x3>drawW && x4>drawW) return;
- if(y1>drawH && y2>drawH && y3>drawH && y4>drawH) return;
- if(x1<drawX && x2<drawX && x3<drawX && x4<drawX) return;
- if(y1<drawY && y2<drawY && y3<drawY && y4<drawY) return;
- if(drawY>=drawH) return;
- if(drawX>=drawW) return;
-
- if(!SetupSections_FT4(x1,y1,x2,y2,x3,y3,x4,y4,tx1,ty1,tx2,ty2,tx3,ty3,tx4,ty4)) return;
-
- ymax=Ymax;
-
- for(ymin=Ymin;ymin<drawY;ymin++)
-  if(NextRow_FT4()) return;
-
- clutP=(clY<<10)+clX;
-
- YAdjust=((GlobalTextAddrY)<<11)+(GlobalTextAddrX<<1);
- YAdjust+=(TWin.Position.y0<<11)+(TWin.Position.x0);
-
-#ifdef FASTSOLID
-
- if(!bCheckMask && !DrawSemiTrans)
-  {
-   for (i=ymin;i<=ymax;i++)
-    {
-     xmin=(left_x >> 16);
-     xmax=(right_x >> 16);
-
-     if(xmax>=xmin)
-      {
-       posX=left_u;
-       posY=left_v;
-
-       num=(xmax-xmin);
-       if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
-       difX2=difX<<1;
-       difY2=difY<<1;
-
-       if(xmin<drawX)
-        {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
-       xmax--;if(drawW<xmax) xmax=drawW;
-
-       for(j=xmin;j<xmax;j+=2)
-        {
-         tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
-                      YAdjust+((posX>>16) & (TWin.Position.x1-1))];
-         tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
-                      YAdjust+(((posX+difX)>>16) & (TWin.Position.x1-1))];
-         GetTextureTransColG32_S((unsigned long *)&psxVuw[(i<<10)+j],
-              GETLE16(&psxVuw[clutP+tC1])|
-              ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
-         posX+=difX2;
-         posY+=difY2;
-        }
-       if(j==xmax)
-        {
-         tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
-                      YAdjust+((posX>>16) & (TWin.Position.x1-1))];
-         GetTextureTransColG_S(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
-        }
-      }
-     if(NextRow_FT4()) return;
-    }
-   return;
-  }
-
-#endif
-
-
- for (i=ymin;i<=ymax;i++)
-  {
-   xmin=(left_x >> 16);
-   xmax=(right_x >> 16);
-
-   if(xmax>=xmin)
-    {
-     posX=left_u;
-     posY=left_v;
-
-     num=(xmax-xmin);
-     if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
-     difX2=difX<<1;
-     difY2=difY<<1;
-
-     if(xmin<drawX)
-      {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;}
-     xmax--;if(drawW<xmax) xmax=drawW;
-
-     for(j=xmin;j<xmax;j+=2)
-      {
-       tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
-                    YAdjust+((posX>>16) & (TWin.Position.x1-1))];
-       tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
-                     YAdjust+(((posX+difX)>>16) & (TWin.Position.x1-1))];
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
-            GETLE16(&psxVuw[clutP+tC1])|
-            ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
-       posX+=difX2;
-       posY+=difY2;
-      }
-     if(j==xmax)
-      {
-       tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
-                    YAdjust+((posX>>16) & (TWin.Position.x1-1))];
-       GetTextureTransColG(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
-      }
-    }
-   if(NextRow_FT4()) return;
-  }
+ TEXMODE_DISPATCH(drawPoly4TEx8_TW_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4, clX, clY)
 }
 
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly4TEx8_TW_S(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
+static __inline__ __attribute__((always_inline)) void drawPoly4TEx8_TW_S_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -4040,7 +3990,7 @@ void drawPoly4TEx8_TW_S(short x1, short y1, short x2, short y2, short x3, short 
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -4054,8 +4004,8 @@ void drawPoly4TEx8_TW_S(short x1, short y1, short x2, short y2, short x3, short 
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        difX2=difX<<1;
        difY2=difY<<1;
 
@@ -4102,8 +4052,8 @@ void drawPoly4TEx8_TW_S(short x1, short y1, short x2, short y2, short x3, short 
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -4117,7 +4067,7 @@ void drawPoly4TEx8_TW_S(short x1, short y1, short x2, short y2, short x3, short 
                     YAdjust+((posX>>16) & (TWin.Position.x1-1))];
        tC2 = psxVub[((((posY+difY)>>16) & (TWin.Position.y1-1))<<11)+
                      YAdjust+(((posX+difX)>>16) & (TWin.Position.x1-1))];
-       GetTextureTransColG32_SPR((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_SPR_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1])|
             ((long)GETLE16(&psxVuw[clutP+tC2]))<<16);
        posX+=difX2;
@@ -4127,18 +4077,23 @@ void drawPoly4TEx8_TW_S(short x1, short y1, short x2, short y2, short x3, short 
       {
        tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
                     YAdjust+((posX>>16) & (TWin.Position.x1-1))];
-       GetTextureTransColG_SPR(&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
+       GetTextureTransColG_SPR_M(tm,&psxVuw[(i<<10)+j],GETLE16(&psxVuw[clutP+tC1]));
       }
     }
    if(NextRow_FT4()) return;
   }
+}
+
+void drawPoly4TEx8_TW_S(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,short clX, short clY)
+{
+ TEXMODE_DISPATCH(drawPoly4TEx8_TW_S_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4, clX, clY)
 }
 
 ////////////////////////////////////////////////////////////////////////
 // POLY 3 F-SHADED TEX 15 BIT
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TD(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3)
+static __inline__ __attribute__((always_inline)) void drawPoly3TD_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long difX, difY,difX2, difY2;
@@ -4163,7 +4118,7 @@ void drawPoly3TD(short x1, short y1, short x2, short y2, short x3, short y3, sho
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -4218,7 +4173,7 @@ void drawPoly3TD(short x1, short y1, short x2, short y2, short x3, short y3, sho
 
      for(j=xmin;j<xmax;j+=2)
       {
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
             (((long)GETLE16(&psxVuw[((((posY+difY)>>16)+GlobalTextAddrY)<<10)+((posX+difX)>>16)+GlobalTextAddrX]))<<16)|
             GETLE16(&psxVuw[(((posY>>16)+GlobalTextAddrY)<<10)+((posX)>>16)+GlobalTextAddrX]));
 
@@ -4226,7 +4181,7 @@ void drawPoly3TD(short x1, short y1, short x2, short y2, short x3, short y3, sho
        posY+=difY2;
       }
      if(j==xmax)
-       GetTextureTransColG(&psxVuw[(i<<10)+j],
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[(((posY>>16)+GlobalTextAddrY)<<10)+(posX>>16)+GlobalTextAddrX]));
     }
    if(NextRow_FT())
@@ -4236,9 +4191,14 @@ void drawPoly3TD(short x1, short y1, short x2, short y2, short x3, short y3, sho
   }
 }
 
+void drawPoly3TD(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3)
+{
+ TEXMODE_DISPATCH(drawPoly3TD_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3)
+}
+
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3)
+static __inline__ __attribute__((always_inline)) void drawPoly3TD_TW_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long difX, difY,difX2, difY2;
@@ -4263,7 +4223,7 @@ void drawPoly3TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -4321,7 +4281,7 @@ void drawPoly3TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
 
      for(j=xmin;j<xmax;j+=2)
       {
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
             (((long)GETLE16(&psxVuw[(((((posY+difY)>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
             (((posX+difX)>>16) & (TWin.Position.x1-1))+GlobalTextAddrX+TWin.Position.x0]))<<16)|
             GETLE16(&psxVuw[((((posY>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
@@ -4331,7 +4291,7 @@ void drawPoly3TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
        posY+=difY2;
       }
      if(j==xmax)
-       GetTextureTransColG(&psxVuw[(i<<10)+j],
+       GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[((((posY>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
                   ((posX>>16) & (TWin.Position.x1-1))+GlobalTextAddrX+TWin.Position.x0]));
     }
@@ -4340,6 +4300,11 @@ void drawPoly3TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
      return;
     }
   }
+}
+
+void drawPoly3TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3)
+{
+ TEXMODE_DISPATCH(drawPoly3TD_TW_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3)
 }
 
 
@@ -4359,7 +4324,7 @@ void drawPoly4TD_TRI(short x1, short y1, short x2, short y2, short x3, short y3,
 
 // more exact:
 
-void drawPoly4TD(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4)
+static __inline__ __attribute__((always_inline)) void drawPoly4TD_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -4383,7 +4348,7 @@ void drawPoly4TD(short x1, short y1, short x2, short y2, short x3, short y3, sho
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -4397,8 +4362,8 @@ void drawPoly4TD(short x1, short y1, short x2, short y2, short x3, short y3, sho
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        difX2=difX<<1;
        difY2=difY<<1;
 
@@ -4438,8 +4403,8 @@ void drawPoly4TD(short x1, short y1, short x2, short y2, short x3, short y3, sho
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -4449,7 +4414,7 @@ void drawPoly4TD(short x1, short y1, short x2, short y2, short x3, short y3, sho
 
      for(j=xmin;j<xmax;j+=2)
       {
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
             (((long)GETLE16(&psxVuw[((((posY+difY)>>16)+GlobalTextAddrY)<<10)+((posX+difX)>>16)+GlobalTextAddrX]))<<16)|
             GETLE16(&psxVuw[(((posY>>16)+GlobalTextAddrY)<<10)+((posX)>>16)+GlobalTextAddrX]));
 
@@ -4457,16 +4422,21 @@ void drawPoly4TD(short x1, short y1, short x2, short y2, short x3, short y3, sho
        posY+=difY2;
       }
      if(j==xmax)
-      GetTextureTransColG(&psxVuw[(i<<10)+j],
+      GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],
          GETLE16(&psxVuw[(((posY>>16)+GlobalTextAddrY)<<10)+(posX>>16)+GlobalTextAddrX]));
     }
    if(NextRow_FT4()) return;
   }
 }
 
+void drawPoly4TD(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4)
+{
+ TEXMODE_DISPATCH(drawPoly4TD_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4)
+}
+
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly4TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4)
+static __inline__ __attribute__((always_inline)) void drawPoly4TD_TW_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -4489,7 +4459,7 @@ void drawPoly4TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -4503,8 +4473,8 @@ void drawPoly4TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        difX2=difX<<1;
        difY2=difY<<1;
 
@@ -4547,8 +4517,8 @@ void drawPoly4TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -4558,7 +4528,7 @@ void drawPoly4TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
 
      for(j=xmin;j<xmax;j+=2)
       {
-       GetTextureTransColG32((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
             (((long)GETLE16(&psxVuw[(((((posY+difY)>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
                            (((posX+difX)>>16) & (TWin.Position.x1-1))+GlobalTextAddrX+TWin.Position.x0]))<<16)|
             GETLE16(&psxVuw[((((posY>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
@@ -4568,7 +4538,7 @@ void drawPoly4TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
        posY+=difY2;
       }
      if(j==xmax)
-      GetTextureTransColG(&psxVuw[(i<<10)+j],
+      GetTextureTransColG_M(tm,&psxVuw[(i<<10)+j],
          GETLE16(&psxVuw[((((posY>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
                 ((posX>>16) & (TWin.Position.x1-1))+GlobalTextAddrX+TWin.Position.x0]));
     }
@@ -4576,9 +4546,14 @@ void drawPoly4TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, 
   }
 }
 
+void drawPoly4TD_TW(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4)
+{
+ TEXMODE_DISPATCH(drawPoly4TD_TW_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4)
+}
+
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly4TD_TW_S(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4)
+static __inline__ __attribute__((always_inline)) void drawPoly4TD_TW_S_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -4601,7 +4576,7 @@ void drawPoly4TD_TW_S(short x1, short y1, short x2, short y2, short x3, short y3
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -4615,8 +4590,8 @@ void drawPoly4TD_TW_S(short x1, short y1, short x2, short y2, short x3, short y3
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        difX2=difX<<1;
        difY2=difY<<1;
 
@@ -4659,8 +4634,8 @@ void drawPoly4TD_TW_S(short x1, short y1, short x2, short y2, short x3, short y3
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
      difX2=difX<<1;
      difY2=difY<<1;
 
@@ -4670,7 +4645,7 @@ void drawPoly4TD_TW_S(short x1, short y1, short x2, short y2, short x3, short y3
 
      for(j=xmin;j<xmax;j+=2)
       {
-       GetTextureTransColG32_SPR((unsigned long *)&psxVuw[(i<<10)+j],
+       GetTextureTransColG32_SPR_M(tm,(unsigned long *)&psxVuw[(i<<10)+j],
             (((long)GETLE16(&psxVuw[(((((posY+difY)>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
                            (((posX+difX)>>16) & (TWin.Position.x1-1))+GlobalTextAddrX+TWin.Position.x0]))<<16)|
             GETLE16(&psxVuw[((((posY>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
@@ -4680,17 +4655,52 @@ void drawPoly4TD_TW_S(short x1, short y1, short x2, short y2, short x3, short y3
        posY+=difY2;
       }
      if(j==xmax)
-      GetTextureTransColG_SPR(&psxVuw[(i<<10)+j],
+      GetTextureTransColG_SPR_M(tm,&psxVuw[(i<<10)+j],
          GETLE16(&psxVuw[((((posY>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
                 ((posX>>16) & (TWin.Position.x1-1))+GlobalTextAddrX+TWin.Position.x0]));
     }
    if(NextRow_FT4()) return;
   }
+}
+
+void drawPoly4TD_TW_S(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4)
+{
+ TEXMODE_DISPATCH(drawPoly4TD_TW_S_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4)
 }
 
 ////////////////////////////////////////////////////////////////////////
 // POLY 3/4 G-SHADED
 ////////////////////////////////////////////////////////////////////////
+
+// Semi-transparent gouraud rows of drawPoly3Gi for blend mode ABR, two
+// pixels per BlendABR32 (lane 0, the lower address, in the low half). The
+// blend works on each 16-bit half on its own, so this gives the same
+// pixels as GetShadeTransCol one at a time.
+#define GSHADE_COL(r,g,b) ((((r) >> 9)&0x7c00)|(((g) >> 14)&0x03e0)|(((b) >> 19)&0x001f))
+#define GOURAUD_SEMI_ROWS(ABR) \
+ for (i=ymin;i<=ymax;i++) \
+  { \
+   xmin=(left_x >> 16); \
+   xmax=(right_x >> 16)-1;if(drawW<xmax) xmax=drawW; \
+   if(xmax>=xmin) \
+    { \
+     unsigned short *p; \
+     cR1=left_R; cG1=left_G; cB1=left_B; \
+     if(xmin<drawX) \
+      {j=drawX-xmin;xmin=drawX;cR1+=j*difR;cG1+=j*difG;cB1+=j*difB;} \
+     p=&psxVuw[(i<<10)+xmin]; \
+     for(j=xmin;j<xmax;j+=2,p+=2) \
+      { \
+       unsigned long c=GSHADE_COL(cR1,cG1,cB1)| \
+         ((unsigned long)GSHADE_COL(cR1+difR,cG1+difG,cB1+difB)<<16); \
+       PUTLE32((unsigned long *)p,BlendABR32(GETLE32((unsigned long *)p),c,ABR)|lSetMask); \
+       cR1+=difR2; cG1+=difG2; cB1+=difB2; \
+      } \
+     if(j==xmax) \
+      PUTLE16(p,(unsigned short)BlendABR32(GETLE16(p),GSHADE_COL(cR1,cG1,cB1),ABR)|sSetMask); \
+    } \
+   if(NextRow_G()) return; \
+  }
 
 static __inline__ void drawPoly3Gi(short x1,short y1,short x2,short y2,short x3,short y3,long rgb1, long rgb2, long rgb3)
 {
@@ -4784,6 +4794,18 @@ static __inline__ void drawPoly3Gi(short x1,short y1,short x2,short y2,short x3,
    if(NextRow_G()) return;
   }
  else
+ if(DrawSemiTrans && !bCheckMask)
+  {
+   // semi-transparent: blend two pixels at a time, blend mode picked once
+   switch(GlobalTextABR)
+    {
+     case 0:  GOURAUD_SEMI_ROWS(0); break;
+     case 1:  GOURAUD_SEMI_ROWS(1); break;
+     case 2:  GOURAUD_SEMI_ROWS(2); break;
+     default: GOURAUD_SEMI_ROWS(3); break;
+    }
+  }
+ else
  for (i=ymin;i<=ymax;i++)
   {
    xmin=(left_x >> 16);
@@ -4816,6 +4838,7 @@ static __inline__ void drawPoly3Gi(short x1,short y1,short x2,short y2,short x3,
 
 void drawPoly3G(long rgb1, long rgb2, long rgb3)
 {
+ SoftSnapshotState();
  PROF_POLY3();
  drawPoly3Gi(lx0,ly0,lx1,ly1,lx2,ly2,rgb1,rgb2,rgb3);
 }
@@ -4824,6 +4847,7 @@ void drawPoly3G(long rgb1, long rgb2, long rgb3)
 
 void drawPoly4G(long rgb1, long rgb2, long rgb3, long rgb4)
 {
+ SoftSnapshotState();
  PROF_POLY4();
  drawPoly3Gi(lx1,ly1,lx3,ly3,lx2,ly2,
              rgb2,rgb4,rgb3);
@@ -4835,7 +4859,7 @@ void drawPoly4G(long rgb1, long rgb2, long rgb3, long rgb4)
 // POLY 3/4 G-SHADED TEX PAL4
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3)
+static __inline__ __attribute__((always_inline)) void drawPoly3TGEx4_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long cR1,cG1,cB1;
@@ -4874,7 +4898,7 @@ void drawPoly3TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, 
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -4958,12 +4982,12 @@ void drawPoly3TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, 
        XAdjust=(posX>>16);
        tC1 = psxVub[((posY>>5)&0xFFFFF800)+YAdjust+(XAdjust>>1)];
        tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       if(iDither)
+       if(tm<0 && iDither)
         GetTextureTransColGX_Dither(&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1]),
             (cB1>>16),(cG1>>16),(cR1>>16));
        else
-        GetTextureTransColGX(&psxVuw[(i<<10)+j],
+        GetTextureTransColGX_M(tm,&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1]),
             (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
@@ -4980,9 +5004,14 @@ void drawPoly3TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, 
   }
 }
 
+void drawPoly3TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3)
+{
+ TEXMODE_DISPATCH(drawPoly3TGEx4_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, clX, clY, col1, col2, col3)
+}
+
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TGEx4_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3)
+static __inline__ __attribute__((always_inline)) void drawPoly3TGEx4_TW_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long cR1,cG1,cB1;
@@ -5022,7 +5051,7 @@ void drawPoly3TGEx4_TW(short x1, short y1, short x2, short y2, short x3, short y
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -5108,12 +5137,12 @@ void drawPoly3TGEx4_TW(short x1, short y1, short x2, short y2, short x3, short y
        tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
                     YAdjust+(XAdjust>>1)];
        tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       if(iDither)
+       if(tm<0 && iDither)
         GetTextureTransColGX_Dither(&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1]),
             (cB1>>16),(cG1>>16),(cR1>>16));
        else
-        GetTextureTransColGX(&psxVuw[(i<<10)+j],
+        GetTextureTransColGX_M(tm,&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1]),
             (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
@@ -5128,6 +5157,11 @@ void drawPoly3TGEx4_TW(short x1, short y1, short x2, short y2, short x3, short y
      return;
     }
   }
+}
+
+void drawPoly3TGEx4_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3)
+{
+ TEXMODE_DISPATCH(drawPoly3TGEx4_TW_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, clX, clY, col1, col2, col3)
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -5158,10 +5192,10 @@ void drawPoly4TGEx4_TRI(short x1, short y1, short x2, short y2, short x3, short 
 
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4,
+static __inline__ __attribute__((always_inline)) void drawPoly4TGEx4_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4,
                     short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,
                     short clX, short clY,
-                    long col1, long col2, long col4, long col3)
+                    long col1, long col2, long col4, long col3, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -5192,7 +5226,7 @@ void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, 
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -5206,17 +5240,17 @@ void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, 
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        long difX2=difX<<1;
        long difY2=difY<<1;
 
        cR1=left_R;
        cG1=left_G;
        cB1=left_B;
-       difR=(right_R-cR1)/num;
-       difG=(right_G-cG1)/num;
-       difB=(right_B-cB1)/num;
+       difR=DivSpan(right_R-cR1,num);
+       difG=DivSpan(right_G-cG1,num);
+       difB=DivSpan(right_B-cB1,num);
        long difR2=difR<<1;
        long difG2=difG<<1;
        long difB2=difB<<1;
@@ -5279,15 +5313,15 @@ void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, 
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
 
      cR1=left_R;
      cG1=left_G;
      cB1=left_B;
-     difR=(right_R-cR1)/num;
-     difG=(right_G-cG1)/num;
-     difB=(right_B-cB1)/num;
+     difR=DivSpan(right_R-cR1,num);
+     difG=DivSpan(right_G-cG1,num);
+     difB=DivSpan(right_B-cB1,num);
 
      if(xmin<drawX)
       {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;cR1+=j*difR;cG1+=j*difG;cB1+=j*difB;}
@@ -5299,12 +5333,12 @@ void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, 
        tC1 = psxVub[((posY>>5)&0xFFFFF800)+YAdjust+
                     (XAdjust>>1)];
        tC1=(tC1>>((XAdjust&1)<<2))&0xf;
-       if(iDither)
+       if(tm<0 && iDither)
         GetTextureTransColGX_Dither(&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[clutP+tC1]),
            (cB1>>16),(cG1>>16),(cR1>>16));
        else
-        GetTextureTransColGX(&psxVuw[(i<<10)+j],
+        GetTextureTransColGX_M(tm,&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[clutP+tC1]),
            (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
@@ -5316,6 +5350,14 @@ void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, 
     }
    if(NextRow_GT4()) return;
   }
+}
+
+void drawPoly4TGEx4(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4,
+                    short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,
+                    short clX, short clY,
+                    long col1, long col2, long col4, long col3)
+{
+ TEXMODE_DISPATCH(drawPoly4TGEx4_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4, clX, clY, col1, col2, col4, col3)
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -5340,7 +5382,7 @@ void drawPoly4TGEx4_TW(short x1, short y1, short x2, short y2, short x3, short y
 // POLY 3/4 G-SHADED TEX PAL8
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3)
+static __inline__ __attribute__((always_inline)) void drawPoly3TGEx8_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long cR1,cG1,cB1;
@@ -5378,7 +5420,7 @@ void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, 
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -5453,12 +5495,12 @@ void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, 
      for(j=xmin;j<=xmax;j++)
       {
        tC1 = psxVub[((posY>>5)&0xFFFFF800)+YAdjust+((posX>>16))];
-       if(iDither)
+       if(tm<0 && iDither)
         GetTextureTransColGX_Dither(&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1]),
             (cB1>>16),(cG1>>16),(cR1>>16));
        else
-        GetTextureTransColGX(&psxVuw[(i<<10)+j],
+        GetTextureTransColGX_M(tm,&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1]),
             (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
@@ -5475,9 +5517,14 @@ void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, 
   }
 }
 
+void drawPoly3TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3)
+{
+ TEXMODE_DISPATCH(drawPoly3TGEx8_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, clX, clY, col1, col2, col3)
+}
+
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TGEx8_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3)
+static __inline__ __attribute__((always_inline)) void drawPoly3TGEx8_TW_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long cR1,cG1,cB1;
@@ -5516,7 +5563,7 @@ void drawPoly3TGEx8_TW(short x1, short y1, short x2, short y2, short x3, short y
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -5595,12 +5642,12 @@ void drawPoly3TGEx8_TW(short x1, short y1, short x2, short y2, short x3, short y
       {
        tC1 = psxVub[(((posY>>16) & (TWin.Position.y1-1))<<11)+
                     YAdjust+((posX>>16) & (TWin.Position.x1-1))];
-       if(iDither)
+       if(tm<0 && iDither)
         GetTextureTransColGX_Dither(&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1]),
             (cB1>>16),(cG1>>16),(cR1>>16));
        else
-        GetTextureTransColGX(&psxVuw[(i<<10)+j],
+        GetTextureTransColGX_M(tm,&psxVuw[(i<<10)+j],
             GETLE16(&psxVuw[clutP+tC1]),
             (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
@@ -5615,6 +5662,11 @@ void drawPoly3TGEx8_TW(short x1, short y1, short x2, short y2, short x3, short y
      return;
     }
   }
+}
+
+void drawPoly3TGEx8_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short clX, short clY,long col1, long col2, long col3)
+{
+ TEXMODE_DISPATCH(drawPoly3TGEx8_TW_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, clX, clY, col1, col2, col3)
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -5640,10 +5692,10 @@ void drawPoly4TGEx8_TRI(short x1, short y1, short x2, short y2, short x3, short 
 
 #endif
 
-void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4,
+static __inline__ __attribute__((always_inline)) void drawPoly4TGEx8_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4,
                    short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,
                    short clX, short clY,
-                   long col1, long col2, long col4, long col3)
+                   long col1, long col2, long col4, long col3, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -5673,7 +5725,7 @@ void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, 
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -5687,17 +5739,17 @@ void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, 
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        long difX2=difX<<1;
        long difY2=difY<<1;
 
        cR1=left_R;
        cG1=left_G;
        cB1=left_B;
-       difR=(right_R-cR1)/num;
-       difG=(right_G-cG1)/num;
-       difB=(right_B-cB1)/num;
+       difR=DivSpan(right_R-cR1,num);
+       difG=DivSpan(right_G-cG1,num);
+       difB=DivSpan(right_B-cB1,num);
        long difR2=difR<<1;
        long difG2=difG<<1;
        long difB2=difB<<1;
@@ -5752,15 +5804,15 @@ void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, 
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
 
      cR1=left_R;
      cG1=left_G;
      cB1=left_B;
-     difR=(right_R-cR1)/num;
-     difG=(right_G-cG1)/num;
-     difB=(right_B-cB1)/num;
+     difR=DivSpan(right_R-cR1,num);
+     difG=DivSpan(right_G-cG1,num);
+     difB=DivSpan(right_B-cB1,num);
 
      if(xmin<drawX)
       {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;cR1+=j*difR;cG1+=j*difG;cB1+=j*difB;}
@@ -5769,12 +5821,12 @@ void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, 
      for(j=xmin;j<=xmax;j++)
       {
        tC1 = psxVub[((posY>>5)&0xFFFFF800)+YAdjust+(posX>>16)];
-       if(iDither)
+       if(tm<0 && iDither)
         GetTextureTransColGX_Dither(&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[clutP+tC1]),
            (cB1>>16),(cG1>>16),(cR1>>16));
        else
-        GetTextureTransColGX(&psxVuw[(i<<10)+j],
+        GetTextureTransColGX_M(tm,&psxVuw[(i<<10)+j],
            GETLE16(&psxVuw[clutP+tC1]),
            (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
@@ -5786,6 +5838,14 @@ void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, 
     }
    if(NextRow_GT4()) return;
   }
+}
+
+void drawPoly4TGEx8(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4,
+                   short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4,
+                   short clX, short clY,
+                   long col1, long col2, long col4, long col3)
+{
+ TEXMODE_DISPATCH(drawPoly4TGEx8_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4, clX, clY, col1, col2, col4, col3)
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -5809,7 +5869,7 @@ void drawPoly4TGEx8_TW(short x1, short y1, short x2, short y2, short x3, short y
 // POLY 3 G-SHADED TEX 15 BIT
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TGD(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,long col1, long col2, long col3)
+static __inline__ __attribute__((always_inline)) void drawPoly3TGD_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,long col1, long col2, long col3, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long cR1,cG1,cB1;
@@ -5842,7 +5902,7 @@ void drawPoly3TGD(short x1, short y1, short x2, short y2, short x3, short y3, sh
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -5909,12 +5969,12 @@ void drawPoly3TGD(short x1, short y1, short x2, short y2, short x3, short y3, sh
 
      for(j=xmin;j<=xmax;j++)
       {
-       if(iDither)
+       if(tm<0 && iDither)
         GetTextureTransColGX_Dither(&psxVuw[(i<<10)+j],
           GETLE16(&psxVuw[(((posY>>16)+GlobalTextAddrY)<<10)+(posX>>16)+GlobalTextAddrX]),
           (cB1>>16),(cG1>>16),(cR1>>16));
        else
-        GetTextureTransColGX(&psxVuw[(i<<10)+j],
+        GetTextureTransColGX_M(tm,&psxVuw[(i<<10)+j],
           GETLE16(&psxVuw[(((posY>>16)+GlobalTextAddrY)<<10)+(posX>>16)+GlobalTextAddrX]),
           (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
@@ -5931,9 +5991,14 @@ void drawPoly3TGD(short x1, short y1, short x2, short y2, short x3, short y3, sh
   }
 }
 
+void drawPoly3TGD(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,long col1, long col2, long col3)
+{
+ TEXMODE_DISPATCH(drawPoly3TGD_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, col1, col2, col3)
+}
+
 ////////////////////////////////////////////////////////////////////////
 
-void drawPoly3TGD_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,long col1, long col2, long col3)
+static __inline__ __attribute__((always_inline)) void drawPoly3TGD_TW_m(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,long col1, long col2, long col3, const int tm)
 {
  int i,j,xmin,xmax,ymin,ymax;
  long cR1,cG1,cB1;
@@ -5966,7 +6031,7 @@ void drawPoly3TGD_TW(short x1, short y1, short x2, short y2, short x3, short y3,
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -6036,13 +6101,13 @@ void drawPoly3TGD_TW(short x1, short y1, short x2, short y2, short x3, short y3,
 
      for(j=xmin;j<=xmax;j++)
       {
-       if(iDither)
+       if(tm<0 && iDither)
         GetTextureTransColGX_Dither(&psxVuw[(i<<10)+j],
           GETLE16(&psxVuw[((((posY>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
                  ((posX>>16) & (TWin.Position.x1-1))+GlobalTextAddrX+TWin.Position.x0]),
           (cB1>>16),(cG1>>16),(cR1>>16));
        else
-        GetTextureTransColGX(&psxVuw[(i<<10)+j],
+        GetTextureTransColGX_M(tm,&psxVuw[(i<<10)+j],
           GETLE16(&psxVuw[((((posY>>16) & (TWin.Position.y1-1))+GlobalTextAddrY+TWin.Position.y0)<<10)+
                  ((posX>>16) & (TWin.Position.x1-1))+GlobalTextAddrX+TWin.Position.x0]),
           (cB1>>16),(cG1>>16),(cR1>>16));
@@ -6058,6 +6123,11 @@ void drawPoly3TGD_TW(short x1, short y1, short x2, short y2, short x3, short y3,
      return;
     }
   }
+}
+
+void drawPoly3TGD_TW(short x1, short y1, short x2, short y2, short x3, short y3, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3,long col1, long col2, long col3)
+{
+ TEXMODE_DISPATCH(drawPoly3TGD_TW_m, x1, y1, x2, y2, x3, y3, tx1, ty1, tx2, ty2, tx3, ty3, col1, col2, col3)
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -6078,7 +6148,7 @@ void drawPoly4TGD_TRI(short x1, short y1, short x2, short y2, short x3, short y3
 
 #endif
 
-void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4, long col1, long col2, long col4, long col3)
+static __inline__ __attribute__((always_inline)) void drawPoly4TGD_m(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4, long col1, long col2, long col4, long col3, const int tm)
 {
  long num;
  long i,j,xmin,xmax,ymin,ymax;
@@ -6103,7 +6173,7 @@ void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short y3, sh
 
 #ifdef FASTSOLID
 
- if(!bCheckMask && !DrawSemiTrans && !iDither)
+ if(tm<0 && !bCheckMask && !DrawSemiTrans && !iDither)
   {
    for (i=ymin;i<=ymax;i++)
     {
@@ -6117,17 +6187,17 @@ void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short y3, sh
 
        num=(xmax-xmin);
        if(num==0) num=1;
-       difX=(right_u-posX)/num;
-       difY=(right_v-posY)/num;
+       difX=DivSpan(right_u-posX,num);
+       difY=DivSpan(right_v-posY,num);
        long difX2=difX<<1;
        long difY2=difY<<1;
 
        cR1=left_R;
        cG1=left_G;
        cB1=left_B;
-       difR=(right_R-cR1)/num;
-       difG=(right_G-cG1)/num;
-       difB=(right_B-cB1)/num;
+       difR=DivSpan(right_R-cR1,num);
+       difG=DivSpan(right_G-cG1,num);
+       difB=DivSpan(right_B-cB1,num);
        long difR2=difR<<1;
        long difG2=difG<<1;
        long difB2=difB<<1;
@@ -6174,15 +6244,15 @@ void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short y3, sh
 
      num=(xmax-xmin);
      if(num==0) num=1;
-     difX=(right_u-posX)/num;
-     difY=(right_v-posY)/num;
+     difX=DivSpan(right_u-posX,num);
+     difY=DivSpan(right_v-posY,num);
 
      cR1=left_R;
      cG1=left_G;
      cB1=left_B;
-     difR=(right_R-cR1)/num;
-     difG=(right_G-cG1)/num;
-     difB=(right_B-cB1)/num;
+     difR=DivSpan(right_R-cR1,num);
+     difG=DivSpan(right_G-cG1,num);
+     difB=DivSpan(right_B-cB1,num);
 
      if(xmin<drawX)
       {j=drawX-xmin;xmin=drawX;posX+=j*difX;posY+=j*difY;cR1+=j*difR;cG1+=j*difG;cB1+=j*difB;}
@@ -6190,12 +6260,12 @@ void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short y3, sh
 
      for(j=xmin;j<=xmax;j++)
       {
-       if(iDither)
+       if(tm<0 && iDither)
         GetTextureTransColGX_Dither(&psxVuw[(i<<10)+j],
           GETLE16(&psxVuw[(((posY>>16)+GlobalTextAddrY)<<10)+(posX>>16)+GlobalTextAddrX]),
           (cB1>>16),(cG1>>16),(cR1>>16));
        else
-        GetTextureTransColGX(&psxVuw[(i<<10)+j],
+        GetTextureTransColGX_M(tm,&psxVuw[(i<<10)+j],
           GETLE16(&psxVuw[(((posY>>16)+GlobalTextAddrY)<<10)+(posX>>16)+GlobalTextAddrX]),
           (cB1>>16),(cG1>>16),(cR1>>16));
        posX+=difX;
@@ -6207,6 +6277,11 @@ void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short y3, sh
     }
    if(NextRow_GT4()) return;
   }
+}
+
+void drawPoly4TGD(short x1, short y1, short x2, short y2, short x3, short y3, short x4, short y4, short tx1, short ty1, short tx2, short ty2, short tx3, short ty3, short tx4, short ty4, long col1, long col2, long col4, long col3)
+{
+ TEXMODE_DISPATCH(drawPoly4TGD_m, x1, y1, x2, y2, x3, y3, x4, y4, tx1, ty1, tx2, ty2, tx3, ty3, tx4, ty4, col1, col2, col4, col3)
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -6271,6 +6346,7 @@ __inline BOOL IsNoRect(void)
 ////////////////////////////////////////////////////////////////////////
 void drawPoly3FT(unsigned char * baseAddr)
 {
+ SoftSnapshotState();
  unsigned long *gpuData = ((unsigned long *) baseAddr);
 
  PROF_POLY3();
@@ -6324,6 +6400,7 @@ void drawPoly3FT(unsigned char * baseAddr)
 
 void drawPoly4FT(unsigned char * baseAddr)
 {
+ SoftSnapshotState();
  unsigned long *gpuData = ((unsigned long *) baseAddr);
 
  PROF_POLY4();
@@ -6388,6 +6465,7 @@ void drawPoly4FT(unsigned char * baseAddr)
 
 void drawPoly3GT(unsigned char * baseAddr)
 {
+ SoftSnapshotState();
  unsigned long *gpuData = ((unsigned long *) baseAddr);
 
  PROF_POLY3();
@@ -6439,6 +6517,7 @@ void drawPoly3GT(unsigned char * baseAddr)
 
 void drawPoly4GT(unsigned char *baseAddr)
 {
+ SoftSnapshotState();
  unsigned long *gpuData = ((unsigned long *) baseAddr);
 
  PROF_POLY4();
@@ -6520,6 +6599,7 @@ void drawPoly4GT(unsigned char *baseAddr)
 
 void DrawSoftwareSpriteTWin(unsigned char * baseAddr,long w,long h)
 {
+ SoftSnapshotState();
  unsigned long *gpuData = (unsigned long *)baseAddr;
  short sx0,sy0,sx1,sy1,sx2,sy2,sx3,sy3;
  short tx0,ty0,tx1,ty1,tx2,ty2,tx3,ty3;
@@ -6560,7 +6640,7 @@ void DrawSoftwareSpriteTWin(unsigned char * baseAddr,long w,long h)
 
 ////////////////////////////////////////////////////////////////////////
 
-void DrawSoftwareSpriteMirror(unsigned char * baseAddr,long w,long h)
+static __inline__ __attribute__((always_inline)) void DrawSoftwareSpriteMirror_m(unsigned char * baseAddr,long w,long h, const int tm)
 {
  long sprtY,sprtX,sprtW,sprtH,lXDir,lYDir;
  long clutY0,clutX0,clutP,tu0,tv0,sprCY,sprCX;
@@ -6623,7 +6703,7 @@ void DrawSoftwareSpriteMirror(unsigned char * baseAddr,long w,long h)
         long u=(tu0+sprCX*lXDir)&0xff;
         tC=psxVub[row+(u>>1)];
         tC=(u&1)?((tC>>4)&0xf):(tC&0xf);
-        GetTextureTransColG_SPR(&psxVuw[((sprtY+sprCY)<<10)+sprtX+sprCX],
+        GetTextureTransColG_SPR_M(tm,&psxVuw[((sprtY+sprCY)<<10)+sprtX+sprCX],
                                 GETLE16(&psxVuw[clutP+tC]));
        }
      }
@@ -6640,7 +6720,7 @@ void DrawSoftwareSpriteMirror(unsigned char * baseAddr,long w,long h)
        {
         long u=(tu0+sprCX*lXDir)&0xff;
         tC = psxVub[row+u] & 0xff;
-        GetTextureTransColG_SPR(&psxVuw[((sprtY+sprCY)<<10)+sprtX + sprCX],GETLE16(&psxVuw[clutP+tC]));
+        GetTextureTransColG_SPR_M(tm,&psxVuw[((sprtY+sprCY)<<10)+sprtX + sprCX],GETLE16(&psxVuw[clutP+tC]));
        }
      }
     return;
@@ -6653,7 +6733,7 @@ void DrawSoftwareSpriteMirror(unsigned char * baseAddr,long w,long h)
       for (sprCX=0;sprCX<sprtW;sprCX++)
        {
         long u=(tu0+sprCX*lXDir)&0xff;
-        GetTextureTransColG_SPR(&psxVuw[((sprtY+sprCY)<<10)+sprtX+sprCX],
+        GetTextureTransColG_SPR_M(tm,&psxVuw[((sprtY+sprCY)<<10)+sprtX+sprCX],
             GETLE16(&psxVuw[((GlobalTextAddrY+v)<<10)+GlobalTextAddrX+u]));
        }
      }
@@ -6661,9 +6741,15 @@ void DrawSoftwareSpriteMirror(unsigned char * baseAddr,long w,long h)
   }
 }
 
+void DrawSoftwareSpriteMirror(unsigned char * baseAddr,long w,long h)
+{
+ SoftSnapshotState();
+ TEXMODE_DISPATCH(DrawSoftwareSpriteMirror_m, baseAddr, w, h)
+}
+
 ////////////////////////////////////////////////////////////////////////
 
-void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty)
+static __inline__ __attribute__((always_inline)) void DrawSoftwareSprite_m(unsigned char * baseAddr,short w,short h,long tx,long ty, const int tm)
 {
  long sprtY,sprtX,sprtW,sprtH;
  long clutY0,clutX0,clutP,textX0,textY0,sprtYa,sprCY,sprCX,sprA;
@@ -6746,7 +6832,7 @@ void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty
 
 #ifdef FASTSOLID
 
-    if(!bCheckMask && !DrawSemiTrans)
+    if(tm<0 && !bCheckMask && !DrawSemiTrans)
      {
       for (sprCY=0;sprCY<sprtH;sprCY++)
        {
@@ -6787,14 +6873,14 @@ void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty
       if(bWS)
        {
         tC=*pV++;
-        GetTextureTransColG_SPR(&psxVuw[sprA++],GETLE16(&psxVuw[clutP+((tC>>4)&0xf)]));
+        GetTextureTransColG_SPR_M(tm,&psxVuw[sprA++],GETLE16(&psxVuw[clutP+((tC>>4)&0xf)]));
        }
 
       for (sprCX=0;sprCX<sprtW;sprCX++,sprA+=2)
        {
         tC=*pV++;
 
-        GetTextureTransColG32_SPR((unsigned long *)&psxVuw[sprA],
+        GetTextureTransColG32_SPR_M(tm,(unsigned long *)&psxVuw[sprA],
             (((long)GETLE16(&psxVuw[clutP+((tC>>4)&0xf)])<<16))|
             GETLE16(&psxVuw[clutP+(tC&0x0f)]));
        }
@@ -6802,7 +6888,7 @@ void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty
       if(bWT)
        {
         tC=*pV;
-        GetTextureTransColG_SPR(&psxVuw[sprA],GETLE16(&psxVuw[clutP+(tC&0x0f)]));
+        GetTextureTransColG_SPR_M(tm,&psxVuw[sprA],GETLE16(&psxVuw[clutP+(tC&0x0f)]));
        }
      }
     return;
@@ -6813,7 +6899,7 @@ void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty
 
 #ifdef FASTSOLID
 
-    if(!bCheckMask && !DrawSemiTrans)
+    if(tm<0 && !bCheckMask && !DrawSemiTrans)
      {
       for(sprCY=0;sprCY<sprtH;sprCY++)
        {
@@ -6841,12 +6927,12 @@ void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty
       for(sprCX=0;sprCX<sprtW;sprCX+=2,sprA+=2)
        {
         tC = *pV++;tC2 = *pV++;
-        GetTextureTransColG32_SPR((unsigned long *)&psxVuw[sprA],
+        GetTextureTransColG32_SPR_M(tm,(unsigned long *)&psxVuw[sprA],
             (((long)GETLE16(&psxVuw[clutP+tC2]))<<16)|
             GETLE16(&psxVuw[clutP+tC]));
        }
       if(sprCX==sprtW)
-       GetTextureTransColG_SPR(&psxVuw[sprA],GETLE16(&psxVuw[clutP+(*pV)]));
+       GetTextureTransColG_SPR_M(tm,&psxVuw[sprA],GETLE16(&psxVuw[clutP+(*pV)]));
      }
     return;
 
@@ -6857,7 +6943,7 @@ void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty
 
 #ifdef FASTSOLID
 
-    if(!bCheckMask && !DrawSemiTrans)
+    if(tm<0 && !bCheckMask && !DrawSemiTrans)
      {
       for (sprCY=0;sprCY<sprtH;sprCY++)
        {
@@ -6885,17 +6971,23 @@ void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty
 
       for (sprCX=0;sprCX<sprtW;sprCX+=2,sprA+=2)
        {
-        GetTextureTransColG32_SPR((unsigned long *)&psxVuw[sprA],
+        GetTextureTransColG32_SPR_M(tm,(unsigned long *)&psxVuw[sprA],
             (((long)GETLE16(&psxVuw[(sprCY<<10) + textX0 + sprCX +1]))<<16)|
             GETLE16(&psxVuw[(sprCY<<10) + textX0 + sprCX]));
        }
       if(sprCX==sprtW)
-       GetTextureTransColG_SPR(&psxVuw[sprA],
+       GetTextureTransColG_SPR_M(tm,&psxVuw[sprA],
             GETLE16(&psxVuw[(sprCY<<10) + textX0 + sprCX]));
 
      }
     return;
    }
+}
+
+void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty)
+{
+ SoftSnapshotState();
+ TEXMODE_DISPATCH(DrawSoftwareSprite_m, baseAddr, w, h, tx, ty)
 }
 
 ///////////////////////////////////////////////////////////////////////
@@ -7414,6 +7506,7 @@ void HorzLineFlat(int y, int x0, int x1, unsigned short colour)
 /* Bresenham Line drawing function */
 void DrawSoftwareLineShade(long rgb0, long rgb1)
 {
+ SoftSnapshotState();
 	short x0, y0, x1, y1, xt, yt;
 	long rgbt;
 	float m, dy, dx;
@@ -7487,6 +7580,7 @@ void DrawSoftwareLineShade(long rgb0, long rgb1)
 
 void DrawSoftwareLineFlat(long rgb)
 {
+ SoftSnapshotState();
 	short x0, y0, x1, y1, xt, yt;
 	float m, dy, dx;
 	unsigned short colour = 0;

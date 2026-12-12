@@ -718,11 +718,14 @@ void writeConfig(FILE* f){
 }
 
 extern "C" {
+void GX_FinishFlip(void);
+
 //System Functions
 void go(void) {
 	Config.PsxOut = 0;
 	stop = 0;
 	psxCpu->Execute();
+	GX_FinishFlip();	// let the last frame reach the screen before the menu draws
 }
 
 int SysInit() {
@@ -779,6 +782,7 @@ void SysStartCPU() {
 	Config.PsxOut = 0;
 	stop = 0;
 	psxCpu->Execute();
+	GX_FinishFlip();
 }
 
 void SysClose() 
