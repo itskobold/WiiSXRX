@@ -119,8 +119,13 @@ void CueParser::parse() throw(Exception)
       TrackInfo thisTrack;
 
          // read line by line; a last line without a newline still counts
+      bool firstLine = true;
       while(getline(theCueSheet, thisLine))
       {
+            // a UTF-8 byte order mark would hide the first keyword
+         if (firstLine && thisLine.compare(0, 3, "\xEF\xBB\xBF") == 0)
+            thisLine.erase(0, 3);
+         firstLine = false;
          string firstWord = word(thisLine, 1);
          if (firstWord == "FILE")
          {

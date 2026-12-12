@@ -137,16 +137,8 @@ void Func_LoadFromSD()
 	// Make sure the romFile system is ready before we browse the filesystem
 	isoFile_init( isoFile_topLevel );
 
-	if(Autoboot)
-	{
-		// browse a copy: the device's top level directory stays as it is
-		static fileBrowser_file autobootDir;
-		memcpy(&autobootDir, isoFile_topLevel, sizeof(autobootDir));
-		strncpy(autobootDir.name, AutobootPath, sizeof(autobootDir.name) - 1);
-		autobootDir.name[sizeof(autobootDir.name) - 1] = '\0';
-		fileBrowserFrame_OpenDirectory(&autobootDir);
-	}
-	else
+	// autoboot reads its own folder: fileBrowserFrame_AutoBootFile
+	if(!Autoboot)
 	{
 		pMenuContext->setActiveFrame(MenuContext::FRAME_FILEBROWSER,loadRomMode);
 		fileBrowserFrame_OpenDirectory(isoFile_topLevel);
@@ -188,16 +180,8 @@ void Func_LoadFromUSB()
 	// Make sure the romFile system is ready before we browse the filesystem
 	isoFile_init( isoFile_topLevel );
 	
-	if(Autoboot)
-	{
-		// browse a copy: the device's top level directory stays as it is
-		static fileBrowser_file autobootDir;
-		memcpy(&autobootDir, isoFile_topLevel, sizeof(autobootDir));
-		strncpy(autobootDir.name, AutobootPath, sizeof(autobootDir.name) - 1);
-		autobootDir.name[sizeof(autobootDir.name) - 1] = '\0';
-		fileBrowserFrame_OpenDirectory(&autobootDir);
-	}
-	else
+	// autoboot reads its own folder: fileBrowserFrame_AutoBootFile
+	if(!Autoboot)
 	{
 		pMenuContext->setActiveFrame(MenuContext::FRAME_FILEBROWSER,loadRomMode);
 		fileBrowserFrame_OpenDirectory(isoFile_topLevel);
