@@ -113,7 +113,7 @@ FILE *emuLog;
 PcsxConfig Config;
 char dynacore;
 char biosDevice;
-char LoadCdBios=0;
+char LoadCdBios=BOOTTHRUBIOS_YES;
 char frameLimit;
 char frameSkip;
 extern char audioEnabled;
@@ -245,7 +245,7 @@ void loadSettings(int argc, char *argv[])
 	Config.Cdda = 1; //CDDA disabled
 	iVolume = volume; //Volume="medium" in PEOPSspu
 	Config.PsxAuto = 1; //Autodetect
-	LoadCdBios = BOOTTHRUBIOS_NO;
+	LoadCdBios = BOOTTHRUBIOS_YES; // show the BIOS boot screen (needs a real BIOS)
 
 	//config stuff
 	int (*configFile_init)(fileBrowser_file*) = fileBrowser_libfat_init;
