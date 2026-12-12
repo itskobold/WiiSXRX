@@ -1326,8 +1326,6 @@ STARTVRAM:
 
  if(DataWriteMode==DR_VRAMTRANSFER)
   {
-   BOOL bFinished=FALSE;
-
    // no transfer set up (GP1 0x04 without GP0 0xA0)
    if(VRAMWrite.ImagePtr==NULL)
     {
@@ -1341,49 +1339,73 @@ STARTVRAM:
    while(VRAMWrite.ImagePtr<psxVuw)
     VRAMWrite.ImagePtr+=iGPUHeight*1024;
 
-   // now do the loop
-   while(VRAMWrite.ColsRemaining>0)
-    {
-     while(VRAMWrite.RowsRemaining>0)
-      {
-       if(i>=iSize) {goto ENDVRAM;}
-       i++;
+   // Copy the data row by row. PSX RAM and VRAM are both little-endian, so
+   // the stream of 16-bit pixels is copied as raw bytes. The data is read in
+   // 32-bit words: if the image ends half way through one, its upper pixel
+   // is dropped (and gdata keeps it combined with the VRAM pixel after the
+   // image, as before).
+   {
+    unsigned short *src = (unsigned short *)pMem;
+    unsigned short *dst = VRAMWrite.ImagePtr;
+    int left = (iSize - i) * 2;                        // pixels available
+    int used = 0;                                      // pixels consumed
+    int rows = VRAMWrite.RowsRemaining;
+    int cols = VRAMWrite.ColsRemaining;
+    const int width = VRAMWrite.Width;
+    BOOL bDone = FALSE;
 
-       gdata=GETLE32(pMem); pMem++;
+    while(cols > 0)
+     {
+      while(rows > 0)
+       {
+        int n = rows;
+        int room = psxVuw_eom - dst;
+        if(n > left - used) n = left - used;
+        if(n > room) n = room;
+        if(n <= 0) goto VRAMOUT;                       // out of data
+        memcpy(dst, src + used, n * 2);
+        PROFILE_ADD(PROF_GPU_VRAM, n);
+        dst += n; used += n; rows -= n;
+        if(dst >= psxVuw_eom) dst -= iGPUHeight*1024;
+       }
 
-       PUTLE16(VRAMWrite.ImagePtr, (unsigned short)gdata); VRAMWrite.ImagePtr++;
-       if(VRAMWrite.ImagePtr>=psxVuw_eom) VRAMWrite.ImagePtr-=iGPUHeight*1024;
-       VRAMWrite.RowsRemaining --;
+      cols--;
+      if(cols <= 0)
+       {
+        if(used & 1)                                   // last pixel was a low half
+         gdata = GETLE16(&src[used-1]) | (((unsigned long)GETLE16(dst)) << 16);
+        else
+         {
+          if(used > 0) gdata = GETLE32((unsigned long *)&src[used-2]);
+          dst += 1024 - width;
+          if(dst >= psxVuw_eom) dst -= iGPUHeight*1024;
+         }
+        bDone = TRUE;
+        break;
+       }
+      rows = width;
+      dst += 1024 - width;
+      if(dst >= psxVuw_eom) dst -= iGPUHeight*1024;
+     }
 
-       if(VRAMWrite.RowsRemaining <= 0)
-        {
-         VRAMWrite.ColsRemaining--;
-         if (VRAMWrite.ColsRemaining <= 0)             // last pixel is odd width
-          {
-           gdata=(gdata&0xFFFF)|(((unsigned long)GETLE16(VRAMWrite.ImagePtr))<<16);
-           FinishedVRAMWrite();
-           bDoVSyncUpdate=TRUE;
-           goto ENDVRAM;
-          }
-         VRAMWrite.RowsRemaining = VRAMWrite.Width;
-         VRAMWrite.ImagePtr += 1024 - VRAMWrite.Width;
-         if(VRAMWrite.ImagePtr>=psxVuw_eom) VRAMWrite.ImagePtr-=iGPUHeight*1024;
-        }
+VRAMOUT:
+    if(used > 0 && !bDone) gdata = GETLE32((unsigned long *)&src[(used-1) & ~1]);
+    i += (used + 1) >> 1;                              // whole words consumed
+    pMem += (used + 1) >> 1;
+    VRAMWrite.ImagePtr = dst;
+    VRAMWrite.RowsRemaining = rows;
+    VRAMWrite.ColsRemaining = cols;
 
-       PUTLE16(VRAMWrite.ImagePtr, (unsigned short)(gdata>>16)); VRAMWrite.ImagePtr++;
-       if(VRAMWrite.ImagePtr>=psxVuw_eom) VRAMWrite.ImagePtr-=iGPUHeight*1024;
-       VRAMWrite.RowsRemaining --;
-      }
-
-     VRAMWrite.RowsRemaining = VRAMWrite.Width;
-     VRAMWrite.ColsRemaining--;
-     VRAMWrite.ImagePtr += 1024 - VRAMWrite.Width;
-     if(VRAMWrite.ImagePtr>=psxVuw_eom) VRAMWrite.ImagePtr-=iGPUHeight*1024;
-     bFinished=TRUE;
-    }
-
-   FinishedVRAMWrite();
-   if(bFinished) bDoVSyncUpdate=TRUE;
+    if(!bDone)
+     {
+      if(cols > 0) goto ENDVRAM;                       // more data to come
+      FinishedVRAMWrite();                             // nothing to transfer
+      goto ENDVRAM;
+     }
+    FinishedVRAMWrite();
+    bDoVSyncUpdate=TRUE;
+    goto ENDVRAM;
+   }
   }
 
 ENDVRAM:
@@ -1447,6 +1469,7 @@ ENDVRAM:
 	DEBUG_print("close",DBG_SDGECKOCLOSE);
 #endif //PEOPS_SDLOG
        gpuDataC=gpuDataP=0;
+       if(!bSkipNextFrame) PROFILE_COUNT(PROF_GPU_PRIM);
        primFunc[gpuCommand]((unsigned char *)gpuDataM);
 
 //       if(dwEmuFixes&0x0001 || dwActFixes&0x0400)      // hack for emulating "gpu busy" in some games

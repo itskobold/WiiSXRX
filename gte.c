@@ -471,7 +471,8 @@ printf("zero %x, %x\n", gteMAC0, gteIR0); \
 	if (gteSZ##vn == 0) { \
 		FDSZ = 2 << 16; gteFLAG |= 1<<17; \
 	} else { \
-		FDSZ = ((u64)gteH << 32) / ((u64)gteSZ##vn << 16); \
+		/* (H<<32)/(SZ<<16) == (H<<16)/SZ: both are u16, so a 32-bit divide is exact */ \
+		FDSZ = ((u32)gteH << 16) / (u32)gteSZ##vn; \
 		if ((u64)FDSZ > (2 << 16)) { FDSZ = 2 << 16; gteFLAG |= 1<<17; } \
 	} \
  \

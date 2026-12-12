@@ -86,6 +86,30 @@
 #include "menu.h"
 #include "swap.h"
 
+#ifdef PROFILE
+// Profiler estimate of the pixels a primitive covers: its unclipped area,
+// capped at the size of the drawing area. Arguments are twice the area.
+static void prof_gpu_area(int area2)
+{
+ int px = (area2 < 0 ? -area2 : area2) >> 1;
+ int maxpx = (drawW - drawX + 1) * (drawH - drawY + 1);
+ if (maxpx < 0) maxpx = 0;
+ if (px > maxpx) px = maxpx;
+ PROFILE_ADD(PROF_GPU_PIXELS, px);
+ if (DrawSemiTrans) PROFILE_ADD(PROF_GPU_SEMI, px);
+}
+#define PROF_TRI2(ax,ay,bx,by,cx,cy) (((bx)-(ax))*((cy)-(ay)) - ((cx)-(ax))*((by)-(ay)))
+#define PROF_ABS(a) ((a) < 0 ? -(a) : (a))
+#define PROF_POLY3() prof_gpu_area(PROF_TRI2(lx0,ly0,lx1,ly1,lx2,ly2))
+#define PROF_POLY4() prof_gpu_area(PROF_ABS(PROF_TRI2(lx0,ly0,lx1,ly1,lx2,ly2)) + \
+                                   PROF_ABS(PROF_TRI2(lx1,ly1,lx3,ly3,lx2,ly2)))
+#define PROF_RECT(w,h) prof_gpu_area(2 * (int)(w) * (int)(h))
+#else
+#define PROF_POLY3()
+#define PROF_POLY4()
+#define PROF_RECT(w,h)
+#endif
+
 
 ////////////////////////////////////////////////////////////////////////////////////
 // "NO EDGE BUFFER" POLY VERSION... FUNCS BASED ON FATMAP.TXT FROM MRI / Doomsday
@@ -368,165 +392,138 @@ __inline__ void GetShadeTransCol_Dither(unsigned short * pdest,long m1,long m2,l
 }
 
 ////////////////////////////////////////////////////////////////////////
+// Packed blending of two 15-bit pixels at once (one in each 16-bit half).
+// Fields: R bits 0-4, G 5-9, B 10-14 of each half. Each function gives the
+// same result per channel as the PSX formula done one channel at a time,
+// with no branches; the mask bits (15 and 31) of the result are 0.
+#define BL_RB  0x7c1f7c1fUL   // R and B fields of both pixels
+#define BL_G   0x03e003e0UL   // G fields of both pixels
+#define BL_CRB 0x80208020UL   // bit just above each R and B field
+#define BL_CG  0x04000400UL   // bit just above each G field
+
+// for each set bit at position p in m, the 5-bit field below it (p-5..p-1)
+#define BL_FIELDS(m) ((m) - ((m) >> 5))
+
+// mode 0: dest/2 + src/2
+static __inline__ __attribute__((always_inline)) unsigned long BlendHalf32(unsigned long d, unsigned long c)
+{
+ return ((d & 0x7bde7bdeUL) >> 1) + ((c & 0x7bde7bdeUL) >> 1);
+}
+
+// mode 1: dest + src, each channel clamped to 31
+static __inline__ __attribute__((always_inline)) unsigned long BlendAdd32(unsigned long d, unsigned long c)
+{
+ unsigned long s1 = (d & BL_RB) + (c & BL_RB);
+ unsigned long s2 = (d & BL_G)  + (c & BL_G);
+ unsigned long carry = (s1 & BL_CRB) | (s2 & BL_CG);
+ return (s1 & BL_RB) | (s2 & BL_G) | BL_FIELDS(carry);
+}
+
+// mode 2: dest - src, each channel clamped to 0
+static __inline__ __attribute__((always_inline)) unsigned long BlendSub32(unsigned long d, unsigned long c)
+{
+ // a guard bit above each field absorbs the borrow; it survives only
+ // where dest >= src
+ unsigned long s1 = ((d & BL_RB) | BL_CRB) - (c & BL_RB);
+ unsigned long s2 = ((d & BL_G)  | BL_CG)  - (c & BL_G);
+ unsigned long g1 = s1 & BL_CRB, g2 = s2 & BL_CG;
+ return (s1 & BL_FIELDS(g1)) | (s2 & BL_FIELDS(g2));
+}
+
+// mode 3: src scaled for blend mode 3 (src/4, see HALFBRIGHTMODE3); add with BlendAdd32
+static __inline__ __attribute__((always_inline)) unsigned long BlendQuarterSrc32(unsigned long c)
+{
+#ifdef HALFBRIGHTMODE3
+ return (c & 0x739c739cUL) >> 2;
+#else
+ return (c & 0x7bde7bdeUL) >> 1;
+#endif
+}
+
+static __inline__ __attribute__((always_inline)) unsigned long BlendABR32(unsigned long d, unsigned long c, int abr)
+{
+ switch(abr)
+  {
+   case 0:  return BlendHalf32(d, c);
+   case 1:  return BlendAdd32(d, c);
+   case 2:  return BlendSub32(d, c);
+   default: return BlendAdd32(d, BlendQuarterSrc32(c));
+  }
+}
+
 //__inline__ void GetShadeTransCol(unsigned short * pdest,unsigned short color) __attribute__ ((__pure__));
-__inline__ void GetShadeTransCol(unsigned short * pdest,unsigned short color)
+static __inline__ __attribute__((always_inline)) void GetShadeTransCol(unsigned short * pdest,unsigned short color)
 {
  if(bCheckMask && (*pdest & HOST2LE16(0x8000))) return;
 
  if(DrawSemiTrans)
-  {
-   long r,g,b;
-   // add xjsxjs197 start
-   unsigned short tmp = GETLE16(pdest);
-   // add xjsxjs197 end
-
-   if(GlobalTextABR==0)
-    {
-     PUTLE16(pdest, (((tmp&0x7bde)>>1)+(((color)&0x7bde)>>1))|sSetMask);//0x8000;
-     return;
-/*
-     r=(XCOL1(*pdest)>>1)+((XCOL1(color))>>1);
-     b=(XCOL2(*pdest)>>1)+((XCOL2(color))>>1);
-     g=(XCOL3(*pdest)>>1)+((XCOL3(color))>>1);
-*/
-    }
-   else
-   if(GlobalTextABR==1)
-    {
-     r=(XCOL1(tmp))+((XCOL1(color)));
-     b=(XCOL2(tmp))+((XCOL2(color)));
-     g=(XCOL3(tmp))+((XCOL3(color)));
-    }
-   else
-   if(GlobalTextABR==2)
-    {
-     r=(XCOL1(tmp))-((XCOL1(color)));
-     b=(XCOL2(tmp))-((XCOL2(color)));
-     g=(XCOL3(tmp))-((XCOL3(color)));
-     if(r&0x80000000) r=0;
-     if(b&0x80000000) b=0;
-     if(g&0x80000000) g=0;
-   }
-   else
-    {
-#ifdef HALFBRIGHTMODE3
-     r=(XCOL1(tmp))+((XCOL1(color))>>2);
-     b=(XCOL2(tmp))+((XCOL2(color))>>2);
-     g=(XCOL3(tmp))+((XCOL3(color))>>2);
-#else
-     r=(XCOL1(tmp))+((XCOL1(color))>>1);
-     b=(XCOL2(tmp))+((XCOL2(color))>>1);
-     g=(XCOL3(tmp))+((XCOL3(color))>>1);
-#endif
-    }
-
-   if(r&0x7FFFFFE0) r=0x1f;
-   if(b&0x7FFFFC00) b=0x3e0;
-   if(g&0x7FFF8000) g=0x7c00;
-
-   PUTLE16(pdest, (XPSXCOL(r,g,b))|sSetMask);//0x8000;
-  }
+  PUTLE16(pdest, (unsigned short)BlendABR32(GETLE16(pdest), color, GlobalTextABR)|sSetMask);
  else PUTLE16(pdest, color|sSetMask);
 }
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetShadeTransCol32(unsigned long * pdest,unsigned long color) __attribute__ ((__pure__));
-__inline__ void GetShadeTransCol32(unsigned long * pdest,unsigned long color)
+static __inline__ __attribute__((always_inline)) void GetShadeTransCol32(unsigned long * pdest,unsigned long color)
 {
- if(DrawSemiTrans)
+ unsigned long d = GETLE32(pdest), res;
+
+ if(DrawSemiTrans) res = BlendABR32(d, color, GlobalTextABR)|lSetMask;
+ else              res = color|lSetMask;
+
+ if(bCheckMask)
   {
-   long r,g,b;
-   // add xjsxjs197 start
-   unsigned long tmp = GETLE32(pdest);
-   // add xjsxjs197 end
-
-   if(GlobalTextABR==0)
-    {
-     if(!bCheckMask)
-      {
-       PUTLE32(pdest, (((tmp&0x7bde7bde)>>1)+(((color)&0x7bde7bde)>>1))|lSetMask);//0x80008000;
-       return;
-      }
-     r=(X32ACOL1(tmp)>>1)+((X32ACOL1(color))>>1);
-     b=(X32ACOL2(tmp)>>1)+((X32ACOL2(color))>>1);
-     g=(X32ACOL3(tmp)>>1)+((X32ACOL3(color))>>1);
-    }
-   else
-   if(GlobalTextABR==1)
-    {
-     r=(X32COL1(tmp))+((X32COL1(color)));
-     b=(X32COL2(tmp))+((X32COL2(color)));
-     g=(X32COL3(tmp))+((X32COL3(color)));
-    }
-   else
-   if(GlobalTextABR==2)
-    {
-     long sr,sb,sg,src,sbc,sgc,c;
-     src=XCOL1(color);sbc=XCOL2(color);sgc=XCOL3(color);
-     c=(long)(tmp>>16);
-     sr=(XCOL1(c))-src;   if(sr&0x8000) sr=0;
-     sb=(XCOL2(c))-sbc;  if(sb&0x8000) sb=0;
-     sg=(XCOL3(c))-sgc; if(sg&0x8000) sg=0;
-     r=((long)sr)<<16;b=((long)sb)<<11;g=((long)sg)<<6;
-     c=(long)(LOWORD(tmp));
-     sr=(XCOL1(c))-src;   if(sr&0x8000) sr=0;
-     sb=(XCOL2(c))-sbc;  if(sb&0x8000) sb=0;
-     sg=(XCOL3(c))-sgc; if(sg&0x8000) sg=0;
-     r|=sr;b|=sb>>5;g|=sg>>10;
-    }
-   else
-    {
-#ifdef HALFBRIGHTMODE3
-     r=(X32COL1(tmp))+((X32BCOL1(color))>>2);
-     b=(X32COL2(tmp))+((X32BCOL2(color))>>2);
-     g=(X32COL3(tmp))+((X32BCOL3(color))>>2);
-#else
-     r=(X32COL1(tmp))+((X32ACOL1(color))>>1);
-     b=(X32COL2(tmp))+((X32ACOL2(color))>>1);
-     g=(X32COL3(tmp))+((X32ACOL3(color))>>1);
-#endif
-    }
-
-   if(r&0x7FE00000) r=0x1f0000|(r&0xFFFF);
-   if(r&0x7FE0)     r=0x1f    |(r&0xFFFF0000);
-   if(b&0x7FE00000) b=0x1f0000|(b&0xFFFF);
-   if(b&0x7FE0)     b=0x1f    |(b&0xFFFF0000);
-   if(g&0x7FE00000) g=0x1f0000|(g&0xFFFF);
-   if(g&0x7FE0)     g=0x1f    |(g&0xFFFF0000);
-
-   if(bCheckMask)
-    {
-     unsigned long ma=tmp;
-     PUTLE32(pdest, (X32PSXCOL(r,g,b))|lSetMask);
- // This is Gil's version
-     //if(ma&0x80000000) PUTLE32(pdest, (ma&0xFFFF0000)|(*pdest&0xFFFF));
-     //if(ma&0x00008000) PUTLE32(pdest, (ma&0xFFFF)    |(*pdest&0xFFFF0000));
- // TODO: Figure out if the following is correct:
-     if(ma&0x80000000) PUTLE32(pdest, (ma&0xFFFF0000)|(GETLE32(pdest)&0xFFFF));
-     if(ma&0x00008000) PUTLE32(pdest, (ma&0xFFFF)    |(GETLE32(pdest)&0xFFFF0000));
- // End TODO
-	 return;
-    }
-   PUTLE32(pdest, (X32PSXCOL(r,g,b))|lSetMask);//0x80008000;
+   // keep the pixels whose mask bit is set
+   unsigned long keep = ((d & 0x80008000UL) >> 15) * 0xffff;
+   res = (res & ~keep) | (d & keep);
   }
- else
-  {
-   if(bCheckMask)
-    {
-     unsigned long ma=GETLE32(pdest);
-     PUTLE32(pdest, color|lSetMask);
-     if(ma&0x80000000) PUTLE32(pdest, (ma&0xFFFF0000)|(GETLE32(pdest)&0xFFFF));
-     if(ma&0x00008000) PUTLE32(pdest, (ma&0xFFFF)    |(GETLE32(pdest)&0xFFFF0000));
-     return;
-    }
+ PUTLE32(pdest, res);
+}
 
-   PUTLE32(pdest, color|lSetMask);
+// Flat-colour span of n pixels at p, for the semi-transparent and mask-check
+// cases: color is the pixel in both halves. Reads the draw state once and
+// picks the blend before the loop, instead of for every pixel.
+#define SHADE_SPAN_LOOP(EXPR) \
+ if(!cm) \
+  { \
+   for(;n>=2;n-=2,p+=2) \
+    { unsigned long d=GETLE32((unsigned long *)p); PUTLE32((unsigned long *)p,(EXPR)|lsm); } \
+   if(n) \
+    { unsigned long d=GETLE16(p); PUTLE16(p,(unsigned short)((EXPR)|lsm)); } \
+  } \
+ else \
+  { \
+   for(;n>=2;n-=2,p+=2) \
+    { \
+     unsigned long d=GETLE32((unsigned long *)p); \
+     unsigned long keep=((d&0x80008000UL)>>15)*0xffff; \
+     PUTLE32((unsigned long *)p,((((EXPR)|lsm))&~keep)|(d&keep)); \
+    } \
+   if(n) \
+    { unsigned long d=GETLE16(p); if(!(d&0x8000)) PUTLE16(p,(unsigned short)((EXPR)|lsm)); } \
+  }
+
+static void ShadeSpanTrans(unsigned short *p, int n, unsigned long color)
+{
+ const unsigned long lsm = lSetMask;
+ const int cm = bCheckMask;
+
+ if(n<=0) return;
+
+ if(!DrawSemiTrans) { SHADE_SPAN_LOOP(color) return; }
+
+ switch(GlobalTextABR)
+  {
+   case 0:  { SHADE_SPAN_LOOP(BlendHalf32(d,color)) break; }
+   case 1:  { SHADE_SPAN_LOOP(BlendAdd32(d,color)) break; }
+   case 2:  { SHADE_SPAN_LOOP(BlendSub32(d,color)) break; }
+   default: { const unsigned long q = BlendQuarterSrc32(color);
+              SHADE_SPAN_LOOP(BlendAdd32(d,q)) break; }
   }
 }
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColG(unsigned short * pdest,unsigned short color) __attribute__ ((__pure__));
-__inline__ void GetTextureTransColG(unsigned short * pdest,unsigned short color)
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG(unsigned short * pdest,unsigned short color)
 {
  long r,g,b;unsigned short l;
 
@@ -602,7 +599,7 @@ __inline__ void GetTextureTransColG(unsigned short * pdest,unsigned short color)
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColG_S(unsigned short * pdest,unsigned short color) __attribute__ ((__pure__));
-__inline__ void GetTextureTransColG_S(unsigned short * pdest,unsigned short color)
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG_S(unsigned short * pdest,unsigned short color)
 {
  long r,g,b;unsigned short l;
 
@@ -623,7 +620,7 @@ __inline__ void GetTextureTransColG_S(unsigned short * pdest,unsigned short colo
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColG_SPR(unsigned short * pdest,unsigned short color) __attribute__ ((__pure__));
-__inline__ void GetTextureTransColG_SPR(unsigned short * pdest,unsigned short color)
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG_SPR(unsigned short * pdest,unsigned short color)
 {
  long r,g,b;unsigned short l;
 
@@ -699,7 +696,7 @@ __inline__ void GetTextureTransColG_SPR(unsigned short * pdest,unsigned short co
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColG32(unsigned long * pdest,unsigned long color) __attribute__ ((__pure__));
-__inline__ void GetTextureTransColG32(unsigned long * pdest,unsigned long color)
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG32(unsigned long * pdest,unsigned long color)
 {
  long r,g,b,l;
 
@@ -806,7 +803,7 @@ __inline__ void GetTextureTransColG32(unsigned long * pdest,unsigned long color)
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColG32_S(unsigned long * pdest,unsigned long color) __attribute__ ((__pure__));
-__inline__ void GetTextureTransColG32_S(unsigned long * pdest,unsigned long color)
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG32_S(unsigned long * pdest,unsigned long color)
 {
  long r,g,b;
 
@@ -831,7 +828,7 @@ __inline__ void GetTextureTransColG32_S(unsigned long * pdest,unsigned long colo
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColG32_SPR(unsigned long * pdest,unsigned long color) __attribute__ ((__pure__));
-__inline__ void GetTextureTransColG32_SPR(unsigned long * pdest,unsigned long color)
+static __inline__ __attribute__((always_inline)) void GetTextureTransColG32_SPR(unsigned long * pdest,unsigned long color)
 {
  long r,g,b;
 
@@ -1010,7 +1007,7 @@ __inline__ void GetTextureTransColGX_Dither(unsigned short * pdest,unsigned shor
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColGX(unsigned short * pdest,unsigned short color,short m1,short m2,short m3) __attribute__ ((__pure__));
-__inline__ void GetTextureTransColGX(unsigned short * pdest,unsigned short color,short m1,short m2,short m3)
+static __inline__ __attribute__((always_inline)) void GetTextureTransColGX(unsigned short * pdest,unsigned short color,short m1,short m2,short m3)
 {
  long r,g,b;unsigned short l;
 
@@ -1085,7 +1082,7 @@ __inline__ void GetTextureTransColGX(unsigned short * pdest,unsigned short color
 
 ////////////////////////////////////////////////////////////////////////
 //__inline__ void GetTextureTransColGX_S(unsigned short * pdest,unsigned short color,short m1,short m2,short m3) __attribute__ ((__pure__));
-__inline__ void GetTextureTransColGX_S(unsigned short * pdest,unsigned short color,short m1,short m2,short m3)
+static __inline__ __attribute__((always_inline)) void GetTextureTransColGX_S(unsigned short * pdest,unsigned short color,short m1,short m2,short m3)
 {
  long r,g,b;
 
@@ -1107,7 +1104,7 @@ __inline__ void GetTextureTransColGX_S(unsigned short * pdest,unsigned short col
 /* m1..m3 hold the shade of both pixels: low 16 bits for the first pixel,
  * high 16 bits for the second. Each lane is multiplied on its own. */
 #define X32MUL(c,m) ((((c)&0xffff)*((m)&0xffff)) | ((((c)>>16)*((m)>>16))<<16))
-__inline__ void GetTextureTransColGX32_S(unsigned long * pdest,unsigned long color,unsigned long m1,unsigned long m2,unsigned long m3)
+static __inline__ __attribute__((always_inline)) void GetTextureTransColGX32_S(unsigned long * pdest,unsigned long color,unsigned long m1,unsigned long m2,unsigned long m3)
 {
  long r,g,b;
 
@@ -1141,6 +1138,8 @@ void FillSoftwareAreaTrans(short x0,short y0,short x1, // FILL AREA TRANS
 
  if(y0>y1) return;
  if(x0>x1) return;
+
+ PROF_RECT(x1-x0,y1-y0);
 
  if(x1<drawX) return;
  if(y1<drawY) return;
@@ -1184,20 +1183,20 @@ readdatamem 0x00008000 1
   }
 
 
- if(dx&1)                                              // slow fill
+ if(dx&1 && !bCheckMask && !DrawSemiTrans)             // slow fill
   {
    unsigned short *DSTPtr;
    unsigned short LineOffset;
+   unsigned short scol=col|sSetMask;
    DSTPtr = psxVuw + (1024*y0) + x0;
    LineOffset = 1024 - dx;
    for(i=0;i<dy;i++)
     {
-     for(j=0;j<dx;j++)
-      GetShadeTransCol(DSTPtr++,col);
+     for(j=0;j<dx;j++) { PUTLE16(DSTPtr, scol); DSTPtr++; }
      DSTPtr += LineOffset;
     }
   }
- else                                                  // fast fill
+ else if(!bCheckMask && !DrawSemiTrans)                // fast fill
   {
    unsigned long *DSTPtr;
    unsigned short LineOffset;
@@ -1206,23 +1205,17 @@ readdatamem 0x00008000 1
    DSTPtr = (unsigned long *)(psxVuw + (1024*y0) + x0);
    LineOffset = 512 - dx;
 
-   if(!bCheckMask && !DrawSemiTrans)
+   for(i=0;i<dy;i++)
     {
-     for(i=0;i<dy;i++)
-      {
-       for(j=0;j<dx;j++) { PUTLE32(DSTPtr, lcol); DSTPtr++; }
-       DSTPtr += LineOffset;
-      }
+     for(j=0;j<dx;j++) { PUTLE32(DSTPtr, lcol); DSTPtr++; }
+     DSTPtr += LineOffset;
     }
-   else
-    {
-     for(i=0;i<dy;i++)
-      {
-       for(j=0;j<dx;j++)
-        GetShadeTransCol32(DSTPtr++,lcol);
-       DSTPtr += LineOffset;
-      }
-    }
+  }
+ else                                                  // blended or mask-checked
+  {
+   unsigned long lcol=(((unsigned long)(col))<<16)|col;
+   for(i=0;i<dy;i++)
+    ShadeSpanTrans(psxVuw + (1024*(y0+i)) + x0, dx, lcol);
   }
 }
 
@@ -1235,6 +1228,8 @@ void FillSoftwareArea(short x0,short y0,short x1,      // FILL AREA (BLK FILL)
 
  if(y0>y1) return;
  if(x0>x1) return;
+
+ PROF_RECT(x1-x0,y1-y0);
 
  if(y0>=iGPUHeight)   return;
  if(x0>1023)          return;
@@ -1323,12 +1318,27 @@ __inline__ int shl10idiv(int x, int y)
 
 #else
 
+#if defined(__ppc__) || defined(__powerpc__)
+// (x<<10)/y. The generic version calls libgcc's slow 64-bit __divdi3; this
+// uses the FPU instead, with the same result: x*1024 needs at most 41 bits,
+// so it is exact in a double, and since |x*1024| < 2^53 the rounding error
+// of the quotient is smaller than its distance (at least 1/|y|) to the next
+// integer, so truncating the double gives the exact integer quotient.
+// Written as asm so -ffast-math cannot swap in a multiply by 1/y.
+static __inline__ int shl10idiv(int x, int y)
+{
+ double q;
+ __asm__("fdiv %0,%1,%2" : "=f"(q) : "f"((double)x * 1024.0), "f"((double)y));
+ return (int)q;
+}
+#else
 __inline__ int shl10idiv(int x, int y)
 {
  __int64 bi=x;
  bi<<=10;
  return bi/y;
 }
+#endif
 #endif
 
 /*
@@ -2712,12 +2722,7 @@ static __inline__ void drawPoly3Fi(short x1,short y1,short x2,short y2,short x3,
    xmin=left_x >> 16;      if(drawX>xmin) xmin=drawX;
    xmax=(right_x >> 16)-1; if(drawW<xmax) xmax=drawW;
 
-   for(j=xmin;j<xmax;j+=2)
-    {
-     GetShadeTransCol32((unsigned long *)&psxVuw[(i<<10)+j],lcolor);
-    }
-   if(j==xmax)
-    GetShadeTransCol(&psxVuw[(i<<10)+j],color);
+   ShadeSpanTrans(&psxVuw[(i<<10)+xmin],xmax-xmin+1,lcolor);
 
    if(NextRow_F()) return;
   }
@@ -2727,6 +2732,7 @@ static __inline__ void drawPoly3Fi(short x1,short y1,short x2,short y2,short x3,
 
 void drawPoly3F(long rgb)
 {
+ PROF_POLY3();
  drawPoly3Fi(lx0,ly0,lx1,ly1,lx2,ly2,rgb);
 }
 
@@ -2746,6 +2752,8 @@ void drawPoly4F(long rgb)
 {
  int i,j,xmin,xmax,ymin,ymax;
  unsigned short color;unsigned long lcolor;
+
+ PROF_POLY4();
 
  if(lx0>drawW && lx1>drawW && lx2>drawW && lx3>drawW) return;
  if(ly0>drawH && ly1>drawH && ly2>drawH && ly3>drawH) return;
@@ -2792,11 +2800,7 @@ void drawPoly4F(long rgb)
    xmin=left_x >> 16;      if(drawX>xmin) xmin=drawX;
    xmax=(right_x >> 16)-1; if(drawW<xmax) xmax=drawW;
 
-   for(j=xmin;j<xmax;j+=2)
-    {
-     GetShadeTransCol32((unsigned long *)&psxVuw[(i<<10)+j],lcolor);
-    }
-   if(j==xmax) GetShadeTransCol(&psxVuw[(i<<10)+j],color);
+   ShadeSpanTrans(&psxVuw[(i<<10)+xmin],xmax-xmin+1,lcolor);
 
    if(NextRow_F4()) return;
   }
@@ -4812,6 +4816,7 @@ static __inline__ void drawPoly3Gi(short x1,short y1,short x2,short y2,short x3,
 
 void drawPoly3G(long rgb1, long rgb2, long rgb3)
 {
+ PROF_POLY3();
  drawPoly3Gi(lx0,ly0,lx1,ly1,lx2,ly2,rgb1,rgb2,rgb3);
 }
 
@@ -4819,6 +4824,7 @@ void drawPoly3G(long rgb1, long rgb2, long rgb3)
 
 void drawPoly4G(long rgb1, long rgb2, long rgb3, long rgb4)
 {
+ PROF_POLY4();
  drawPoly3Gi(lx1,ly1,lx3,ly3,lx2,ly2,
              rgb2,rgb4,rgb3);
  drawPoly3Gi(lx0,ly0,lx1,ly1,lx2,ly2,
@@ -6267,6 +6273,8 @@ void drawPoly3FT(unsigned char * baseAddr)
 {
  unsigned long *gpuData = ((unsigned long *) baseAddr);
 
+ PROF_POLY3();
+
  if(GlobalTextIL && GlobalTextTP<2)
   {
    	sprintf(txtbuffer,"Missing function drawPoly3TEx4_IL(). Notify sepp256 as to which game.");
@@ -6317,6 +6325,8 @@ void drawPoly3FT(unsigned char * baseAddr)
 void drawPoly4FT(unsigned char * baseAddr)
 {
  unsigned long *gpuData = ((unsigned long *) baseAddr);
+
+ PROF_POLY4();
 
  if(!bUsingTWin)
   {
@@ -6380,6 +6390,8 @@ void drawPoly3GT(unsigned char * baseAddr)
 {
  unsigned long *gpuData = ((unsigned long *) baseAddr);
 
+ PROF_POLY3();
+
  if(!bUsingTWin)
   {
    switch (GlobalTextTP)
@@ -6428,6 +6440,8 @@ void drawPoly3GT(unsigned char * baseAddr)
 void drawPoly4GT(unsigned char *baseAddr)
 {
  unsigned long *gpuData = ((unsigned long *) baseAddr);
+
+ PROF_POLY4();
 
  if(!bUsingTWin)
   {
@@ -6510,6 +6524,8 @@ void DrawSoftwareSpriteTWin(unsigned char * baseAddr,long w,long h)
  short sx0,sy0,sx1,sy1,sx2,sy2,sx3,sy3;
  short tx0,ty0,tx1,ty1,tx2,ty2,tx3,ty3;
 
+ PROF_RECT(w,h);
+
  sx0=lx0;
  sy0=ly0;
 
@@ -6550,6 +6566,8 @@ void DrawSoftwareSpriteMirror(unsigned char * baseAddr,long w,long h)
  long clutY0,clutX0,clutP,tu0,tv0,sprCY,sprCX;
  short tC;
  unsigned long *gpuData = (unsigned long *)baseAddr;
+
+ PROF_RECT(w,h);
  sprtY = ly0;
  sprtX = lx0;
  sprtH = h;
@@ -6653,6 +6671,8 @@ void DrawSoftwareSprite(unsigned char * baseAddr,short w,short h,long tx,long ty
  unsigned long *gpuData = (unsigned long *)baseAddr;
  unsigned char * pV;
  BOOL bWT,bWS;
+
+ PROF_RECT(w,h);
 
  sprtY = ly0;
  sprtX = lx0;

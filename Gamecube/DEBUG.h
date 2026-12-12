@@ -22,11 +22,12 @@
 #define DBG_CDR2  11
 #define DBG_CDR3  12
 #define DBG_CDR4  13
-#define DBG_PROFILE_TIME1 14   // profiler output (PROFILE builds), 5 lines
+#define DBG_PROFILE_TIME1 14   // profiler output (PROFILE builds), 6 lines
 #define DBG_PROFILE_TIME2 15
 #define DBG_PROFILE_RATE1 16
 #define DBG_PROFILE_RATE2 17
 #define DBG_PROFILE_RATE3 18
+#define DBG_PROFILE_RATE4 19
 #define DBG_STATSBASE 12 // ALL stats print from this line onwards
 #define DBG_SDGECKOAPPEND 0xFB
 #define DBG_SDGECKOOPEN 0xFC
@@ -56,7 +57,11 @@
 #define PROF_MEMWRITE 4     // psxMemWrite8/16/32 calls (dynarec: I/O and other slow-path stores)
 #define PROF_GTE_MOVE 5     // MFC2/MTC2/CFC2/CTC2/LWC2/SWC2
 #define PROF_GTE_OP 6       // GTE commands (RTPS, NCLIP, ...)
-#define NUM_COUNTERS 7
+#define PROF_GPU_PRIM 7     // GPU primitives drawn (not counting skipped frames)
+#define PROF_GPU_PIXELS 8   // estimated pixels of polygons, sprites and fills (unclipped area)
+#define PROF_GPU_SEMI 9     // the part of PROF_GPU_PIXELS drawn semi-transparent
+#define PROF_GPU_VRAM 10    // pixels uploaded to VRAM by the CPU
+#define NUM_COUNTERS 11
 
 #ifdef PROFILE
 
@@ -65,6 +70,7 @@ void end_section(int section_type);
 void refresh_stat();
 extern unsigned int prof_counters[NUM_COUNTERS];
 #define PROFILE_COUNT(c) (prof_counters[c]++)
+#define PROFILE_ADD(c,n) (prof_counters[c]+=(n))
 
 #else
 
@@ -72,6 +78,7 @@ extern unsigned int prof_counters[NUM_COUNTERS];
 #define end_section(a)
 #define refresh_stat()
 #define PROFILE_COUNT(c)
+#define PROFILE_ADD(c,n)
 
 #endif
 

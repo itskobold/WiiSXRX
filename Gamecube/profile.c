@@ -150,6 +150,10 @@ void refresh_stat()
 	        r[PROF_GTE_MOVE], r[PROF_GTE_OP]);
 	DEBUG_print(txtbuffer, DBG_PROFILE_RATE3);
 
+	sprintf(txtbuffer, "gpu prims %s/s  pixels %s/s  semi %s/s  vram up %s/s",
+	        r[PROF_GPU_PRIM], r[PROF_GPU_PIXELS], r[PROF_GPU_SEMI], r[PROF_GPU_VRAM]);
+	DEBUG_print(txtbuffer, DBG_PROFILE_RATE4);
+
 	for(i=1; i<=NUM_SECTIONS; ++i) time_in_section[i] = 0;
 	for(i=0; i<NUM_COUNTERS; ++i) prof_counters[i] = 0;
 	last_start[0] = this_tick;
