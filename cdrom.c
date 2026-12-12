@@ -1078,7 +1078,12 @@ void cdrWrite3(unsigned char rt) {
 			cdr.ParamP = 0;
 			cdr.ParamC = 0;
 		}
-		if (!(rt & 0x07)) return;
+		// Only an exact 0x07 acknowledges. The BIOS interrupt handler acks
+		// with 0x07, but its CD init code also writes 0x1F while it waits for
+		// a command's second response; this IRQ model delivers that response
+		// much sooner than a real drive, so treating 0x1F as an ack throws the
+		// response away and the BIOS hangs on the PlayStation logo.
+		if (rt != 0x07) return;
 		cdr.Stat = 0;
 
 		if (cdr.Irq == 0xff) { cdr.Irq = 0; return; }
