@@ -56,6 +56,7 @@ char CdromLabel[33];
 int LoadCdrom();
 int LoadCdromFile(char *filename, EXE_HEADER *head);
 int CheckCdrom();
+int IsCdromImage();
 int Load(fileBrowser_file *exe);
 
 int SaveState();

@@ -608,6 +608,12 @@ int loadISO(fileBrowser_file* file)
 		Load(file);
 	}
 	else {
+		if(IsCdromImage() < 0) {
+			// not a disc image: report it instead of booting into a hang
+			SysClose();
+			hasLoadedISO = FALSE;
+			return -1;
+		}
 		CheckCdrom();
 		LoadCdrom();
 	}

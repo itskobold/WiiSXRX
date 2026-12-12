@@ -224,6 +224,10 @@ int fileBrowser_libfat_readDir(fileBrowser_file* file, fileBrowser_file** dir){
 	// Read each entry of the directory
 	while( (temp = readdir(dp)) != NULL ){
 		fileBrowser_file entry;
+		// skip the "._name" metadata files macOS writes next to every file
+		// it copies to a FAT card: they are never games, BIOSes or saves
+		if(temp->d_name[0] == '.' && temp->d_name[1] == '_')
+			continue;
 		memset(&entry, 0, sizeof(entry));
 		// skip entries whose full path doesn't fit: a cut path names another file
 		int n = snprintf(entry.name, sizeof(entry.name), "%s/%s", file->name, temp->d_name);

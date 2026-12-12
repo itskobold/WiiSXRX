@@ -604,8 +604,17 @@ void fileBrowserFrame_AutoBootFile()
 	int i;
 	if(dir_entries == NULL || num_entries <= 0)
 		return;   // the directory couldn't be read; its error is already shown
+	// the file named exactly, then any file whose name contains the argument
 	for(i = 0; i < num_entries; i++)
-		if(strcasestr(dir_entries[i].name, AutobootROM) != NULL)
+		if(!(dir_entries[i].attr & FILE_BROWSER_ATTR_DIR) &&
+		   !strcasecmp(filenameFromAbsPath(dir_entries[i].name), AutobootROM))
+		{
+			fileBrowserFrame_LoadFile(i);
+			return;
+		}
+	for(i = 0; i < num_entries; i++)
+		if(!(dir_entries[i].attr & FILE_BROWSER_ATTR_DIR) &&
+		   strcasestr(dir_entries[i].name, AutobootROM) != NULL)
 		{
 			fileBrowserFrame_LoadFile(i);
 			return;

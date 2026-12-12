@@ -308,6 +308,18 @@ int LoadCdromFile(char *filename, EXE_HEADER *head) {
 	return LoadExeData(time, addr, size);
 }
 
+// Is the opened image a data disc? Every PS1 disc is ISO 9660, with its
+// primary volume descriptor ("\1CD001") in sector 16. Anything else (a
+// metadata file, a wrong file picked by a launcher) would only hang the
+// emulated console while the BIOS waits for a disc it can't read.
+int IsCdromImage() {
+	unsigned char time[4],*buf;
+
+	time[0] = itob(0); time[1] = itob(2); time[2] = itob(0x10);
+	READTRACK();
+	return buf[12] == 1 && !memcmp(buf+13, "CD001", 5) ? 0 : -1;
+}
+
 int CheckCdrom() {
 	struct iso_directory_record *dir;
 	unsigned char time[4],*buf;
