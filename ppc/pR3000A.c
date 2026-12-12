@@ -697,6 +697,43 @@ static int iLoadTest() {
 	return 0;
 }
 
+/* After psxBranchTest() at the end of a block ending in a register jump:
+ * jump straight into the block for psxRegs.pc if it is already compiled,
+ * instead of going back through returnPC/recRun and execute(). Falls
+ * through (to the Return() that follows) when the target isn't compiled,
+ * isn't in recompilable memory, or emulation is being stopped: execute()
+ * is where stop is checked, so it must still be reached then.
+ * Everything is flushed at this point and the C call left all volatile
+ * registers dead, so r3-r6 are free. */
+static void recChainToPC(void)
+{
+	u32 *stopping, *noLUT, *noBlock;
+	int regs = GetHWRegSpecial(PSXREGS);
+	u32 stopAddr = (u32)&stop;
+
+	LIS(5, (stopAddr + 0x8000) >> 16);
+	LWZ(5, stopAddr & 0xffff, 5);
+	CMPWI(5, 0);
+	BNE_L(stopping);
+
+	LWZ(3, OFFSET(&psxRegs, &psxRegs.pc), regs); // psxBranchTest may have changed it
+	RLWINM(4, 3, 18, 14, 29);        // r4 = (pc >> 16) * 4
+	LIW(5, (u32)psxRecLUT);
+	LWZX(4, 5, 4);                   // r4 = psxRecLUT[pc >> 16]
+	CMPWI(4, 0);
+	BEQ_L(noLUT);
+	RLWINM(6, 3, 0, 16, 29);         // r6 = pc & 0xfffc
+	LWZX(6, 4, 6);                   // r6 = compiled block, or 0
+	CMPWI(6, 0);
+	BEQ_L(noBlock);
+	MTCTR(6);
+	BCTR();
+
+	B_DST(stopping);
+	B_DST(noLUT);
+	B_DST(noBlock);
+}
+
 /* set a pending branch */
 /* Fetch the instruction at a recompiler pc (NOP if unmapped) */
 static u32 recFetch(u32 addr) {
@@ -741,8 +778,8 @@ static void SetBranch() {
         ADDI(PutHWRegSpecial(CYCLECOUNT), GetHWRegSpecial(CYCLECOUNT), count);
 	FlushAllHWReg();
 	CALLFunc((u32)psxBranchTest);
-	
-	// TODO: don't return if target is compiled
+
+	recChainToPC();
 	Return();
 }
 
@@ -992,9 +1029,10 @@ static void rec##f() { \
 	iRet(); \
 }
 
-#define CP2_FUNC(f) \
+#define CP2_FUNC(f) CP2_FUNC_NAMED(f, rec##f)
+#define CP2_FUNC_NAMED(f, recname) \
 void gte##f(); \
-static void rec##f() { \
+static void recname() { \
 	if (pc < cop2readypc) idlecyclecount += ((cop2readypc - pc)>>2); \
 	iFlushRegs(0); \
 	LIW(0, (u32)psxRegs.code); \
@@ -2879,13 +2917,135 @@ static void recCTC0() {
 	recMTC0();
 }
 
-// GTE function callers
-CP2_FUNC(MFC2);
-CP2_FUNC(MTC2);
-CP2_FUNC(CFC2);
-CP2_FUNC(CTC2);
-CP2_FUNC(LWC2);
-CP2_FUNC(SWC2);
+// GTE register moves.
+// Most of them are a plain load or store between a GPR and psxRegs.CP2D /
+// CP2C, so they are done inline. The registers with side effects (see
+// MFC2()/MTC2() in gte.c) go through the C versions, as everything did
+// before. The GTE commands are always called with all registers flushed,
+// so no GTE register is ever cached in a host register.
+CP2_FUNC_NAMED(MFC2, recMFC2_C);
+CP2_FUNC_NAMED(MTC2, recMTC2_C);
+CP2_FUNC_NAMED(LWC2, recLWC2_C);
+CP2_FUNC_NAMED(SWC2, recSWC2_C);
+
+// same pipeline timing as CP2_FUNC
+#define CP2_MOVE_BEGIN() \
+	if (pc < cop2readypc) idlecyclecount += ((cop2readypc - pc)>>2);
+#define CP2_MOVE_END() \
+	cop2readypc = pc + (psxCP2time[_fFunct_(psxRegs.code)]<<2);
+
+#define CP2D_OFS(n) OFFSET(&psxRegs, &psxRegs.CP2D.r[(n)])
+#define CP2C_OFS(n) OFFSET(&psxRegs, &psxRegs.CP2C.r[(n)])
+
+/* Does MTC2/LWC2 to this data register need the C version? */
+static int cp2dWriteNeedsC(int reg)
+{
+	return reg == 28 || reg == 30; // IRGB sets IR1-3, LZCS sets LZCR
+}
+
+/* Store host register src to GTE data register reg with the semantics of
+ * MTC2() in gte.c (for the registers cp2dWriteNeedsC() doesn't flag).
+ * src must not be r0, which is used as scratch. */
+static void recStoreCP2D(int reg, int src)
+{
+	int regs = GetHWRegSpecial(PSXREGS);
+
+	switch (reg) {
+		case 8: case 9: case 10: case 11: // IR0-IR3: sign extended
+			EXTSH(0, src);
+			STW(0, CP2D_OFS(reg), regs);
+			break;
+		case 15: // SXYP pushes the screen XY FIFO
+			LWZ(0, CP2D_OFS(13), regs);
+			STW(0, CP2D_OFS(12), regs);
+			LWZ(0, CP2D_OFS(14), regs);
+			STW(0, CP2D_OFS(13), regs);
+			STW(src, CP2D_OFS(14), regs);
+			STW(src, CP2D_OFS(15), regs);
+			break;
+		case 16: case 17: case 18: case 19: // SZ0-SZ3: 16 bit unsigned
+			RLWINM(0, src, 0, 16, 31);
+			STW(0, CP2D_OFS(reg), regs);
+			break;
+		default:
+			STW(src, CP2D_OFS(reg), regs);
+			break;
+	}
+}
+
+static void recMFC2() {
+// Rt = cop2 data register Rd
+	if (_Rd_ == 29) { recMFC2_C(); return; } // ORGB is built from IR1-3
+
+	CP2_MOVE_BEGIN();
+	if (_Rt_) {
+		LWZ(PutHWReg32(_Rt_), CP2D_OFS(_Rd_), GetHWRegSpecial(PSXREGS));
+	}
+	CP2_MOVE_END();
+}
+
+static void recCFC2() {
+// Rt = cop2 control register Rd
+	CP2_MOVE_BEGIN();
+	if (_Rt_) {
+		LWZ(PutHWReg32(_Rt_), CP2C_OFS(_Rd_), GetHWRegSpecial(PSXREGS));
+	}
+	CP2_MOVE_END();
+}
+
+static void recMTC2() {
+// cop2 data register Rd = Rt
+	if (cp2dWriteNeedsC(_Rd_)) { recMTC2_C(); return; }
+
+	CP2_MOVE_BEGIN();
+	recStoreCP2D(_Rd_, GetHWReg32(_Rt_));
+	CP2_MOVE_END();
+}
+
+static void recCTC2() {
+// cop2 control register Rd = Rt
+	CP2_MOVE_BEGIN();
+	STW(GetHWReg32(_Rt_), CP2C_OFS(_Rd_), GetHWRegSpecial(PSXREGS));
+	CP2_MOVE_END();
+}
+
+static void recLWC2() {
+// cop2 data register Rt = mem[Rs + Im]
+	int rs;
+
+	if (cp2dWriteNeedsC(_Rt_)) { recLWC2_C(); return; }
+
+	CP2_MOVE_BEGIN();
+	// like preMemRead(), but Rt names a GTE register, not a GPR
+	ReserveArgs(1);
+	rs = GetHWReg32(_Rs_);
+	if (rs != 3 || _Imm_ != 0) {
+		ADDI(PutHWRegSpecial(ARG1), rs, _Imm_);
+	}
+	InvalidateCPURegs();
+	recMemReadInline(4, (u32)psxMemRead32); // value in r3
+	recStoreCP2D(_Rt_, 3);
+	CP2_MOVE_END();
+}
+
+static void recSWC2() {
+// mem[Rs + Im] = cop2 data register Rt
+	int rs;
+
+	if (_Rt_ == 29) { recSWC2_C(); return; } // ORGB is built from IR1-3
+
+	CP2_MOVE_BEGIN();
+	// like preMemWrite(4), with the value loaded from the GTE register
+	ReserveArgs(2);
+	rs = GetHWReg32(_Rs_);
+	if (rs != 3 || _Imm_ != 0) {
+		ADDI(PutHWRegSpecial(ARG1), rs, _Imm_);
+	}
+	LWZ(PutHWRegSpecial(ARG2), CP2D_OFS(_Rt_), GetHWRegSpecial(PSXREGS));
+	InvalidateCPURegs();
+	recMemWriteInline(4, (u32)psxMemWrite32);
+	CP2_MOVE_END();
+}
 
 CP2_FUNCNC(RTPS);
 CP2_FUNC(OP);
