@@ -1033,7 +1033,7 @@ void Func_DitheringNone()
 	for (int i = 25; i <= 27; i++)
 		FRAME_BUTTONS[i].button->setSelected(false);
 	FRAME_BUTTONS[25].button->setSelected(true);
-	iUseDither = USEDITHER_NONE;
+	iUseDither = ditherMode = USEDITHER_NONE;
 	GPUsetframelimit(0);
 }
 
@@ -1042,7 +1042,7 @@ void Func_DitheringDefault()
 	for (int i = 25; i <= 27; i++)
 		FRAME_BUTTONS[i].button->setSelected(false);
 	FRAME_BUTTONS[26].button->setSelected(true);
-	iUseDither = USEDITHER_DEFAULT;
+	iUseDither = ditherMode = USEDITHER_DEFAULT;
 	GPUsetframelimit(0);
 }
 
@@ -1051,7 +1051,7 @@ void Func_DitheringAlways()
 	for (int i = 25; i <= 27; i++)
 		FRAME_BUTTONS[i].button->setSelected(false);
 	FRAME_BUTTONS[27].button->setSelected(true);
-	iUseDither = USEDITHER_ALWAYS;
+	iUseDither = ditherMode = USEDITHER_ALWAYS;
 	GPUsetframelimit(0);
 }
 

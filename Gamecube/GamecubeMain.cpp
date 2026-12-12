@@ -153,6 +153,10 @@ char smbIpAddr[CONFIG_STRING_SIZE];
 
 volatile int stop = 0;
 
+// Dithering menu choice as saved in settingsRX.cfg (the option table holds
+// chars); it is copied to the soft GPU's iUseDither
+char ditherMode = USEDITHER_DEFAULT;
+
 static struct {
 	const char* key;
 	// For integral options this is a pointer to a char
@@ -176,6 +180,7 @@ static struct {
   { "BootThruBios", &LoadCdBios, BOOTTHRUBIOS_NO, BOOTTHRUBIOS_YES },
   { "LimitFrames", &frameLimit, FRAMELIMIT_NONE, FRAMELIMIT_AUTO },
   { "SkipFrames", &frameSkip, FRAMESKIP_DISABLE, FRAMESKIP_ENABLE },
+  { "Dithering", &ditherMode, USEDITHER_NONE, USEDITHER_ALWAYS },
   { "PadAutoAssign", &padAutoAssign, PADAUTOASSIGN_MANUAL, PADAUTOASSIGN_AUTOMATIC },
   { "PadType1", &padType[0], PADTYPE_NONE, PADTYPE_WII },
   { "PadType2", &padType[1], PADTYPE_NONE, PADTYPE_WII },
@@ -209,7 +214,7 @@ void loadSettings(int argc, char *argv[])
 	printToSD        = 0; // Disable SD logging
 	frameLimit		 = 1; // Auto limit FPS
 	frameSkip		 = 0; // Disable frame skipping
-	iUseDither		 = 1; // Default dithering
+	ditherMode		 = USEDITHER_DEFAULT; // Default dithering
 	saveEnabled      = 0; // Don't save game
 	nativeSaveDevice = 0; // SD
 	saveStateDevice	 = 0; // SD
@@ -338,6 +343,7 @@ void loadSettings(int argc, char *argv[])
 		handleConfigPair(argv[i]);
 	}
 #endif
+	iUseDither = ditherMode;
 
 	//Test for Bios file
 	if(biosDevice != BIOSDEVICE_HLE)

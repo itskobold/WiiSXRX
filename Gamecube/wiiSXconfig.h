@@ -90,6 +90,7 @@ enum frameSkip
 };
 
 extern int iUseDither;
+extern char ditherMode;	// saved choice, copied to iUseDither
 enum iUseDither
 {
 	USEDITHER_NONE=0,
