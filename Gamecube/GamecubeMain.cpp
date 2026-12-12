@@ -349,8 +349,12 @@ void loadSettings(int argc, char *argv[])
 	iVolume = volume;
 }
 
+// Count of video retraces, for the frame limiter (PeopsSoftGPU/fps.c)
+extern "C" { volatile unsigned int viRetraceCount = 0; }
+
 void ScanPADSandReset(u32 dummy) 
 {
+	viRetraceCount++;
 //	PAD_ScanPads();
 	padNeedScan = wpadNeedScan = wupcNeedScan = wiidrcNeedScan = 1;
 	if(!((*(volatile u32*)0xCC003000)>>16))

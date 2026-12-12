@@ -49,6 +49,8 @@
 
 #include <stdbool.h>
 #include "../Gamecube/DEBUG.h"
+#include <ogc/video.h>
+#include <ogc/irq.h>
 
 ////////////////////////////////////////////////////////////////////////
 // FPS stuff
@@ -75,6 +77,37 @@ float  fps_cur  = 0;
 ////////////////////////////////////////////////////////////////////////
 
 #define MAXLACE 16
+
+// When the PSX refresh rate is within 1% of the TV's (an NTSC game on a
+// 60 Hz mode, a PAL game on 50 Hz), pace the emulation on the TV's own
+// retraces instead of a CPU timer. With a timer at the PSX rate (e.g.
+// 59.83 Hz) and the TV at 59.94 Hz, frames drift across the retraces and
+// some are shown twice while others are never shown, which looks like
+// hitching even when the frame rate is fine. Pacing on the retrace runs the
+// game up to ~0.5% fast; the SPU absorbs that by skipping a little mixing.
+extern volatile unsigned int viRetraceCount;           // GamecubeMain.cpp
+
+static BOOL CanSyncToRetrace(void)
+{
+ float tvHz = (VIDEO_GetCurrentTvMode() == VI_PAL) ? 50.0f : 59.94f;
+ float d = fFrameRateHz - tvHz;
+ if(d < 0) d = -d;
+ return d < tvHz * 0.01f;
+}
+
+// One PSX vsync per TV retrace. If a retrace has already passed since the
+// last call (the emulation is late) there is no wait, so a slow frame can
+// be made up by the next one without dropping a frame on screen.
+static void FrameCapRetrace(void)
+{
+ static unsigned int last;
+ // interrupts off so a retrace can't slip in between the check and the
+ // wait (VIDEO_WaitVSync sleeps until the next one)
+ u32 level = IRQ_Disable();
+ if(viRetraceCount == last) VIDEO_WaitVSync();
+ last = viRetraceCount;
+ IRQ_Restore(level);
+}
 
 void CheckFrameRate(void)
 {
@@ -104,7 +137,11 @@ void CheckFrameRate(void)
   }
  else                                                  // non-skipping mode:
   {
-   if(UseFrameLimit) FrameCap();                       // -> do it
+   if(UseFrameLimit)                                   // -> do it
+    {
+     if(CanSyncToRetrace()) FrameCapRetrace();
+     else                   FrameCap();
+    }
    if(ulKeybits&KEY_SHOWFPS) calcfps();                // -> and calc fps display
   }
 #ifdef PROFILE
