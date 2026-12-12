@@ -68,8 +68,8 @@ int psxMemInit() {
 	memset(psxMemRLUT, 0, 0x10000 * sizeof(void*));
 	memset(psxMemWLUT, 0, 0x10000 * sizeof(void*));
 	//psxM = memalign(32,0x00220000);
-	psxP = &psxM[0x200000];
-	psxH = &psxM[0x210000];
+	psxP = &psxM[PSXP_OFFSET];
+	psxH = &psxM[PSXH_OFFSET];
 	//psxR = (s8*)memalign(32,0x00080000);
 	/*if (psxMemRLUT == NULL || psxMemWLUT == NULL || 
 		psxM == NULL || psxP == NULL || psxH == NULL) {
@@ -103,7 +103,7 @@ int psxMemInit() {
 	return 0;
 }
 
-static int writeok=1;
+int psxMemWriteOk=1;
 
 static void psxMemRestoreRamWLUT() {
 	int i;
@@ -153,7 +153,7 @@ void psxMemReset() {
   //printf("BIOS file %s\n",biosFile->name);
   int temp;
 	// Drop any cache-isolation state left over from the previous session
-	writeok = 1;
+	psxMemWriteOk = 1;
 	psxMemRestoreRamWLUT();
 	memset(psxM, 0, 0x00200000);
 	memset(psxP, 0, 0x00010000);
@@ -256,7 +256,7 @@ u32 psxMemRead32(u32 mem) {
 			return SWAPu32(*(u32 *)(p + (mem & 0xffff)));
 		} else {
 #ifdef PSXMEM_LOG
-			if (writeok) { PSXMEM_LOG("err lw %8.8lx\n", mem); }
+			if (psxMemWriteOk) { PSXMEM_LOG("err lw %8.8lx\n", mem); }
 #endif
 			return 0;
 		}
@@ -340,25 +340,25 @@ void psxMemWrite32(u32 mem, u32 value) {
 		} else {
 			if (mem != 0xfffe0130) {
 #ifdef PSXREC
-				if (!writeok && psxMemIsRam(mem))
+				if (!psxMemWriteOk && psxMemIsRam(mem))
 					psxMemClearRamWord(mem);
 #endif
 
 #ifdef PSXMEM_LOG
-				if (writeok) { PSXMEM_LOG("err sw %8.8lx\n", mem); }
+				if (psxMemWriteOk) { PSXMEM_LOG("err sw %8.8lx\n", mem); }
 #endif
 			} else {
 				switch (value) {
 					case 0x800: case 0x804:
-						if (writeok == 0) break;
-						writeok = 0;
+						if (psxMemWriteOk == 0) break;
+						psxMemWriteOk = 0;
 						memset(psxMemWLUT + 0x0000, 0, 0x80 * sizeof(void*));
 						memset(psxMemWLUT + 0x8000, 0, 0x80 * sizeof(void*));
 						memset(psxMemWLUT + 0xa000, 0, 0x80 * sizeof(void*));
 						break;
 					case 0x1e988:
-						if (writeok == 1) break;
-						writeok = 1;
+						if (psxMemWriteOk == 1) break;
+						psxMemWriteOk = 1;
 						psxMemRestoreRamWLUT();
 						break;
 					default:

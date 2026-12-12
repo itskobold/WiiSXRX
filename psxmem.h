@@ -50,6 +50,12 @@
 #endif
 
 extern s8 psxM[0x00220000] __attribute__((aligned(32)));
+/* psxP (parallel port) and psxH (scratchpad + I/O) live at fixed offsets
+ * inside psxM; the dynarec's inline memory access relies on that */
+#define PSXP_OFFSET 0x200000
+#define PSXH_OFFSET 0x210000
+/* 0 while the BIOS has the cache isolated: RAM stores must be dropped */
+extern int psxMemWriteOk;
 #define psxMs8(mem)		psxM[(mem) & 0x1fffff]
 #define psxMs16(mem)	((s16)SWAP16(*(u16*)&psxM[(mem) & 0x1fffff]))
 #define psxMs32(mem)	(SWAP32(*(s32*)&psxM[(mem) & 0x1fffff]))

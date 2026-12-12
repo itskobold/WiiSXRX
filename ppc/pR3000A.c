@@ -1799,6 +1799,113 @@ static void preMemWrite(int size)
 	//FlushAllHWReg();
 }
 
+/* Inline fast paths for loads and stores.
+ *
+ * Called after preMemRead()/preMemWrite(), so r3 holds the address (and r4
+ * the value for a store) and every other volatile register has already been
+ * flushed for the C call: r0 and r5-r12 are free scratch registers here.
+ * Main RAM (any mirror) and the scratchpad are accessed straight from psxM
+ * (r30); everything else, and RAM stores while the cache is isolated, go to
+ * the C handler as before. Both paths leave a load's result in r3. */
+
+static void recMemAccessRAMTest(void)
+{
+	/* RAM is the first 8 MB of KUSEG/KSEG0/KSEG1 (2 MB mirrored 4 times) */
+	RLWINM_(0, 3, 0, 3, 8);          // r0 = addr & 0x1f800000, sets cr0
+}
+
+static void recMemAccessScratchTest(void)
+{
+	/* the C handlers treat 0x1f800000-0x1f800fff as plain memory (psxH) */
+	RLWINM(0, 3, 0, 3, 19);          // r0 = addr & 0x1ffff000
+	XORIS(0, 0, 0x1f80);
+	CMPLWI(0, 0);
+}
+
+static void recMemReadInline(int size, u32 func)
+{
+	u32 *toScratch, *toSlow, *done1, *done2;
+	int mem = GetHWRegSpecial(PSXMEM);
+
+	ReleaseArgs(); // nothing left to flush, but keep it out of the slow path only
+
+	recMemAccessRAMTest();
+	BNE_L(toScratch);
+	RLWINM(5, 3, 0, 11, 31);         // r5 = addr & 0x1fffff
+	switch (size) {
+		case 1: LBZX(3, 5, mem); break;
+		case 2: LHBRX(3, 5, mem); break;
+		default: LWBRX(3, 5, mem); break;
+	}
+	B_L(done1);
+
+	B_DST(toScratch);
+	recMemAccessScratchTest();
+	BNE_L(toSlow);
+	RLWINM(5, 3, 0, 20, 31);         // r5 = addr & 0xfff
+	ADDIS(5, 5, PSXH_OFFSET >> 16);  // psxH is inside psxM
+	switch (size) {
+		case 1: LBZX(3, 5, mem); break;
+		case 2: LHBRX(3, 5, mem); break;
+		default: LWBRX(3, 5, mem); break;
+	}
+	B_L(done2);
+
+	B_DST(toSlow);
+	CALLFunc(func);
+
+	B_DST(done1);
+	B_DST(done2);
+}
+
+static void recMemWriteInline(int size, u32 func)
+{
+	u32 *toScratch, *toSlow1, *toSlow2, *done1, *done2;
+	int mem = GetHWRegSpecial(PSXMEM);
+	u32 okAddr = (u32)&psxMemWriteOk;
+	u32 recRAMAddr = (u32)recRAM;
+
+	ReleaseArgs(); // nothing left to flush, but keep it out of the slow path only
+
+	recMemAccessRAMTest();
+	BNE_L(toScratch);
+	LIS(5, (okAddr + 0x8000) >> 16); // cache isolated: let C handle it
+	LWZ(5, okAddr & 0xffff, 5);
+	CMPWI(5, 0);
+	BEQ_L(toSlow1);
+	RLWINM(5, 3, 0, 11, 31);         // r5 = addr & 0x1fffff
+	switch (size) {
+		case 1: STBX(4, 5, mem); break;
+		case 2: STHBRX(4, 5, mem); break;
+		default: STWBRX(4, 5, mem); break;
+	}
+	/* drop any block compiled from this word, like psxMemClearRamWord() */
+	RLWINM(5, 5, 0, 0, 29);          // word aligned
+	LIW(6, recRAMAddr);
+	LI(0, 0);
+	STWX(0, 5, 6);
+	B_L(done1);
+
+	B_DST(toScratch);
+	recMemAccessScratchTest();
+	BNE_L(toSlow2);
+	RLWINM(5, 3, 0, 20, 31);         // r5 = addr & 0xfff
+	ADDIS(5, 5, PSXH_OFFSET >> 16);  // psxH is inside psxM
+	switch (size) {
+		case 1: STBX(4, 5, mem); break;
+		case 2: STHBRX(4, 5, mem); break;
+		default: STWBRX(4, 5, mem); break;
+	}
+	B_L(done2);
+
+	B_DST(toSlow1);
+	B_DST(toSlow2);
+	CALLFunc(func);
+
+	B_DST(done1);
+	B_DST(done2);
+}
+
 static void recLB() {
 // Rt = mem[Rs + Im] (signed)
 	
@@ -1832,7 +1939,7 @@ static void recLB() {
     }*/
 	
 	preMemRead();
-	CALLFunc((u32)psxMemRead8);
+	recMemReadInline(1, (u32)psxMemRead8);
 	if (_Rt_) {
 		EXTSB(PutHWReg32(_Rt_), GetHWRegSpecial(RETVAL));
 		DisposeHWReg(GetSpecialIndexFromHWRegs(RETVAL));
@@ -1870,7 +1977,7 @@ static void recLBU() {
     }*/
         
 	preMemRead();
-	CALLFunc((u32)psxMemRead8);
+	recMemReadInline(1, (u32)psxMemRead8);
 	
 	if (_Rt_) {
 		SetDstCPUReg(3);
@@ -1911,7 +2018,7 @@ static void recLH() {
 	}
     
 	preMemRead();
-	CALLFunc((u32)psxMemRead16);
+	recMemReadInline(2, (u32)psxMemRead16);
 	if (_Rt_) {
 		EXTSH(PutHWReg32(_Rt_), GetHWRegSpecial(RETVAL));
 		DisposeHWReg(GetSpecialIndexFromHWRegs(RETVAL));
@@ -1994,7 +2101,7 @@ static void recLHU() {
 	}
 	
 	preMemRead();
-	CALLFunc((u32)psxMemRead16);
+	recMemReadInline(2, (u32)psxMemRead16);
 	if (_Rt_) {
 		SetDstCPUReg(3);
 		PutHWReg32(_Rt_);
@@ -2074,7 +2181,7 @@ static void recLW() {
 	}
 
 	preMemRead();
-	CALLFunc((u32)psxMemRead32);
+	recMemReadInline(4, (u32)psxMemRead32);
 	if (_Rt_) {
 		SetDstCPUReg(3);
 		PutHWReg32(_Rt_);
@@ -2115,7 +2222,7 @@ static void recSB() {
 	}*/
 
 	preMemWrite(1);
-	CALLFunc((u32)psxMemWrite8);
+	recMemWriteInline(1, (u32)psxMemWrite8);
 }
 
 static void recSH() {
@@ -2162,7 +2269,7 @@ static void recSH() {
 	}*/
 
 	preMemWrite(2);
-	CALLFunc((u32)psxMemWrite16);
+	recMemWriteInline(2, (u32)psxMemWrite16);
 }
 
 static void recSW() {
@@ -2238,7 +2345,7 @@ static void recSW() {
 	B_DST(b1);*/
 #endif
 	preMemWrite(4);
-	CALLFunc((u32)psxMemWrite32);
+	recMemWriteInline(4, (u32)psxMemWrite32);
 	
 	//B_DST(b2);
 }

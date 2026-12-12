@@ -142,7 +142,7 @@ void refresh_stat()
 	        r[PROF_DISPATCH], r[PROF_COMPILE], r[PROF_BRANCHTEST]);
 	DEBUG_print(txtbuffer, DBG_PROFILE_RATE1);
 
-	sprintf(txtbuffer, "mem read %s/s  mem write %s/s",
+	sprintf(txtbuffer, "C mem read %s/s  C mem write %s/s",
 	        r[PROF_MEMREAD], r[PROF_MEMWRITE]);
 	DEBUG_print(txtbuffer, DBG_PROFILE_RATE2);
 

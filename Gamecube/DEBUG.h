@@ -52,8 +52,8 @@
 #define PROF_DISPATCH 0     // recompiled blocks entered from C (execute())
 #define PROF_COMPILE 1      // blocks compiled
 #define PROF_BRANCHTEST 2   // psxBranchTest() calls
-#define PROF_MEMREAD 3      // psxMemRead8/16/32 calls
-#define PROF_MEMWRITE 4     // psxMemWrite8/16/32 calls
+#define PROF_MEMREAD 3      // psxMemRead8/16/32 calls (dynarec: I/O and other slow-path loads)
+#define PROF_MEMWRITE 4     // psxMemWrite8/16/32 calls (dynarec: I/O and other slow-path stores)
 #define PROF_GTE_MOVE 5     // MFC2/MTC2/CFC2/CTC2/LWC2/SWC2
 #define PROF_GTE_OP 6       // GTE commands (RTPS, NCLIP, ...)
 #define NUM_COUNTERS 7
