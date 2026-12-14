@@ -106,6 +106,7 @@ void FRAN_SPU_About();
 long FRAN_SPU_test(void);
 void FRAN_SPU_registerCallback(void (*callback)(void));
 void FRAN_SPU_registerCDDAVolume(void (*CDDAVcallback)(unsigned short,unsigned short));
+void FRAN_SPU_playCDDAchannel(short *pcm, int bytes);
 
 /* CDR */
 long CDR__open(void);
@@ -181,6 +182,7 @@ long CALLBACK Mooby2CDRopen(void);
 long CALLBACK Mooby2CDRshutdown(void);
 long CALLBACK Mooby2CDRplay(unsigned char * sector);
 long CALLBACK Mooby2CDRstop(void);
+long CALLBACK Mooby2CDRreadCDDA(unsigned char m, unsigned char s, unsigned char f, unsigned char *buffer);
 long CALLBACK Mooby2CDRgetStatus(struct CdrStat *stat) ;
 char CALLBACK Mooby2CDRgetDriveLetter(void);
 long CALLBACK Mooby2CDRinit(void);
@@ -274,7 +276,7 @@ unsigned char * CALLBACK Mooby2CDRgetBuffer(void);
 
 #define MOOBY28_CDR_PLUGIN \
 	{ "CDR",      \
-	  12,         \
+	  13,         \
 	  { { "CDRinit",  \
 	      (void*)Mooby2CDRinit }, \
 	    { "CDRshutdown",	\
@@ -298,7 +300,9 @@ unsigned char * CALLBACK Mooby2CDRgetBuffer(void);
 	    { "CDRgetStatus", \
 	      (void*)Mooby2CDRgetStatus}, \
 	    { "CDRgetBufferSub", \
-	      (void*)Mooby2CDRgetBufferSub} \
+	      (void*)Mooby2CDRgetBufferSub}, \
+	    { "CDRreadCDDA", \
+	      (void*)Mooby2CDRreadCDDA} \
 	       } }
 	       
 #define CDR_PLUGIN \
@@ -412,7 +416,7 @@ unsigned char * CALLBACK Mooby2CDRgetBuffer(void);
       
 #define FRANSPU_PLUGIN \
 	{ "SPU",      \
-	  18,         \
+	  19,         \
 	  { { "SPUinit",  \
 	      (void*)FRAN_SPU_init }, \
 	    { "SPUshutdown",	\
@@ -441,6 +445,8 @@ unsigned char * CALLBACK Mooby2CDRgetBuffer(void);
 	      (void*)FRAN_SPU_readDMAMem}, \
 	    { "SPUplayADPCMchannel", \
 	      (void*)FRAN_SPU_playADPCMchannel}, \
+	    { "SPUplayCDDAchannel", \
+	      (void*)FRAN_SPU_playCDDAchannel}, \
 	    { "SPUfreeze", \
 	      (void*)FRAN_SPU_freeze}, \
 	    { "SPUregisterCallback", \

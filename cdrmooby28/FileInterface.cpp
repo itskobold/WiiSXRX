@@ -77,9 +77,14 @@ FileInterface* FileInterfaceFactory(const std::string& filename,
 		// in the cue sheet and open it as an uncompressed file
    else if (extensionMatches(filename, ".cue"))
    {
-      moobyMessage("Please open the image and not the cue sheet.");
       CueParser cp(filename);
       cp.parse();
+      if (cp.getFiles().size() > 1)
+      {     // one file per track
+         image.reset(new MultiFileInterface(cp.getFiles()));
+         image->openFile(filename, type);
+         return image.release();
+      }
       image.reset(new UncompressedFileInterface(1));
 
          // try to figure out the directory of the image.
@@ -205,3 +210,101 @@ void UncompressedFileInterface::seekUnbuffered(const CDTime& cdt)
    bufferEnd = cdt + CDTime(bufferFrames, CDTime::abFrame);
 }
 
+
+// opens every file of the disc and works out where each one starts
+void MultiFileInterface::openFile(const std::string& str, int type)
+   throw(Exception)
+{
+   if (type != FILE_BROWSER_ISO_FILE_PTR && type != FILE_BROWSER_CDDA_FILE_PTR)
+   {
+      Exception e(std::string("Unknown file type for: ") + str + "\r\n");
+      THROW(e);
+   }
+   parts.clear();
+   unsigned long start = 0;
+   for (std::vector<std::string>::size_type i = 0; i < names.size(); i++)
+   {
+      Part part;
+      memset(&part.file, 0, sizeof(part.file));
+      if (names[i].size() >= sizeof(part.file.name))
+      {
+         Exception e(std::string("File name too long: ") + names[i] + "\r\n");
+         THROW(e);
+      }
+      strcpy(part.file.name, names[i].c_str());
+      if (isoFile_open(&part.file) == FILE_BROWSER_ERROR_NO_FILE)
+      {
+         Exception e(std::string("Cannot open file: ") + names[i] + "\r\n");
+         THROW(e);
+      }
+      part.file.attr = type;
+      part.start = start;
+         // a track file holds whole frames; the cue sheet counts that way
+      start += (part.file.size / bytesPerFrame) * bytesPerFrame;
+      parts.push_back(part);
+   }
+
+   slot = type;
+   filePtr = (type == FILE_BROWSER_ISO_FILE_PTR) ? &isoFile : &cddaFile;
+   current = -1;
+   usePart(0);
+
+   fileName = str;
+   CDLength = CDTime(start, CDTime::abByte) + CDTime(0,2,0);
+   bufferPos.setMSF(MSFTime(255,255,255));
+}
+
+// makes part i the file of this slot
+void MultiFileInterface::usePart(int i)
+{
+   if (i == current)
+      return;
+      // the slot keeps one open handle: close the old file's first
+   isoFile_deinit(filePtr);
+   memcpy(filePtr, &parts[i].file, sizeof(fileBrowser_file));
+   filePtr->attr = slot;
+   filePtr->offset = 0;
+   current = i;
+}
+
+// fills the buffer from whichever files hold the frames at cdt
+void MultiFileInterface::seekUnbuffered(const CDTime& cdt)
+   throw(std::exception, Exception)
+{
+   const unsigned long want = bufferFrames * bytesPerFrame;
+   bufferPointer = fileBuffer;
+   bufferPos = cdt;
+   bufferEnd = cdt + CDTime(bufferFrames, CDTime::abFrame);
+      // the image starts at 00:02:00; there is no data before that
+   if (cdt < CDTime(0,2,0))
+   {
+      memset(fileBuffer, 0, bytesPerFrame);
+      bufferEnd = cdt + CDTime(1, CDTime::abFrame);
+      return;
+   }
+
+   unsigned long pos = (cdt - CDTime(0,2,0)).getAbsoluteByte();
+   unsigned long filled = 0;
+   while (filled < want)
+   {
+      int p = (int)parts.size() - 1;
+      while (p > 0 && parts[p].start > pos)
+         p--;
+      const unsigned long inPart = pos - parts[p].start;
+      if (inPart >= parts[p].file.size)
+         break;   // past the end of the disc
+      unsigned long n = parts[p].file.size - inPart;
+      if (n > want - filled)
+         n = want - filled;
+      usePart(p);
+      isoFile_seekFile(filePtr, inPart, FILE_BROWSER_SEEK_SET);
+      int got = isoFile_readFile(filePtr, (char*)fileBuffer + filled, n);
+      if (got <= 0)
+         break;
+      filled += got;
+      pos += got;
+   }
+      // zero what couldn't be read instead of keeping stale data
+   if (filled < want)
+      memset(fileBuffer + filled, 0, want - filled);
+}

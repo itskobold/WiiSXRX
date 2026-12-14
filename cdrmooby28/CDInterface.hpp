@@ -82,6 +82,9 @@ public:
 		// returns the CD length
    inline CDTime getCDLength() {return image->getCDLength();}
 
+		// copies the raw audio sector at time into out (2352 bytes)
+   inline bool readCDDA(const CDTime& time, unsigned char* out)
+      {return cdda && cdda->readSector(time, out);}
 		// starts CDDA playing at time
    inline int playTrack(const CDTime& time) {return cdda ? cdda->play(time) : -1;}
 		// stops CDDA playing

@@ -34,6 +34,8 @@ public:
    virtual int stop() = 0;
    virtual bool isPlaying(void) {return false;}
    virtual CDTime playTime(void) {return CDTime();}
+      // copies the raw 2352-byte audio sector at time; false if there's none
+   virtual bool readSector(const CDTime& time, unsigned char* out) {return false;}
 };
 
 // if there's no CDDA data, just return sensible values
@@ -67,6 +69,7 @@ public:
 
    virtual bool isPlaying(void) {return playing;}
    virtual CDTime playTime(void) {return CDDAPos;}
+   virtual bool readSector(const CDTime& time, unsigned char* out);
 
 	// All the data members are public so they can be accessed by the PortAudio
 	// callback

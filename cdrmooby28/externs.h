@@ -31,6 +31,7 @@ long CALLBACK Mooby2CDRopen(void);
 long CALLBACK Mooby2CDRshutdown(void);
 long CALLBACK Mooby2CDRplay(unsigned char * sector);
 long CALLBACK Mooby2CDRstop(void);
+long CALLBACK Mooby2CDRreadCDDA(unsigned char m, unsigned char s, unsigned char f, unsigned char *buffer);
 long CALLBACK Mooby2CDRgetStatus(struct CdrStat *stat) ;
 char CALLBACK Mooby2CDRgetDriveLetter(void);
 long CALLBACK Mooby2CDRinit(void);

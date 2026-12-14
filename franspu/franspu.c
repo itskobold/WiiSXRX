@@ -4,6 +4,9 @@
 #include "../psxcommon.h"
 #include "../decode_xa.h"
 #include "../Gamecube/DEBUG.h"
+#ifdef HW_RVL
+#include "../Gamecube/MEM2.h"
+#endif
 
 extern int SoundFeedStreamData(unsigned char* pSound,long lBytes);
 extern void InitADSR(void);
@@ -396,7 +399,11 @@ s32 FRAN_SPU_open(void)
 	
 	//Setup streams
 	pSpuBuffer = spuBuffer[whichBuffer];            // alloc mixing buffer
+#ifdef HW_RVL
+	XAStart = (unsigned long *)XARING_LO;                 // xa buffer, in MEM2
+#else
 	XAStart = (unsigned long *)memalign(32,44100*4);           // alloc xa buffer
+#endif
 	if (XAStart == NULL) {
 		RemoveSound();
 		return -1;
@@ -434,7 +441,9 @@ long FRAN_SPU_close(void)
 	
 	// Remove streams
 	pSpuBuffer=NULL;
+#ifndef HW_RVL
 	free(XAStart);                                        // free XA buffer
+#endif
 	XAStart=0;
 	XAPlay=XAFeed=XAEnd=0;
 	XARepeat=0;

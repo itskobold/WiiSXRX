@@ -139,6 +139,12 @@ typedef struct _virtualControllers_t {
 
 extern virtualControllers_t virtualControllers[2];
 
+// A player's controller and, with automatic assignment, the GameCube pad in
+// the same port alongside it (PlugPAD.c)
+int player_usable(int Control);
+int read_player(int Control, BUTTONS* keys);
+void rumble_player(int Control, int rumble);
+
 // List of all the defined controller_t's
 #if defined(WII) && !defined(NO_BT)
 

@@ -67,15 +67,15 @@ extern "C" {
 
 #ifdef HW_RVL
 #include "MEM2.h"
-/* The memory cards and the font live at fixed MEM2 addresses (MEM2.h).
+/* The memory cards, the font and the XA ring live at fixed MEM2 addresses (MEM2.h).
  * Take that range out of libogc's MEM2 arena before anything can allocate
  * from it, so no allocation can overlap the memory card images. Runs before
  * the C++ static constructors (the font is set up in one). */
 __attribute__((constructor(101))) static void reserveMEM2Layout(void)
 {
 	u32 lo = (u32)SYS_GetArena2Lo();
-	if (lo < (u32)FONTWORK_HI)
-		SYS_SetArena2Lo((void*)FONTWORK_HI);
+	if (lo < (u32)XARING_HI)
+		SYS_SetArena2Lo((void*)XARING_HI);
 }
 #endif
 
@@ -101,6 +101,12 @@ GXRModeObj *vmode;				/*** Graphics Mode Object ***/
 #define DEFAULT_FIFO_SIZE ( 256 * 1024 )
 BOOL hasLoadedISO = FALSE;
 fileBrowser_file isoFile;  //the ISO file
+// what loadISO/loadISOSwap were given (the cue sheet); isoFile becomes the
+// image file the CD plugin is reading, one of several for a multi-file disc
+fileBrowser_file loadedDisc;
+// While a disc loads, what gets printed is kept, so a failed load can say why
+char loadLog[320];
+static int loadCapture;
 fileBrowser_file cddaFile; //the CDDA file
 fileBrowser_file subFile;  //the SUB file
 fileBrowser_file *biosFile = NULL;  //BIOS file
@@ -242,7 +248,7 @@ void loadSettings(int argc, char *argv[])
 	Config.PsxOut = 1;
 	Config.HLE = 1;
 	Config.Xa = 0;  //XA enabled
-	Config.Cdda = 1; //CDDA disabled
+	Config.Cdda = CDDA_ENABLE; //CD audio tracks play
 	iVolume = volume; //Volume="medium" in PEOPSspu
 	Config.PsxAuto = 1; //Autodetect
 	LoadCdBios = BOOTTHRUBIOS_YES; // show the BIOS boot screen (needs a real BIOS)
@@ -560,9 +566,9 @@ int main(int argc, char *argv[])
 int loadISOSwap(fileBrowser_file* file) {
 	fileBrowser_file oldIso;
 
-	// close the current image first, keeping its descriptor in case the
-	// new one can't be opened
-	memcpy(&oldIso, &isoFile, sizeof(fileBrowser_file));
+	// close the current image first, keeping what it was opened from in
+	// case the new one can't be opened
+	memcpy(&oldIso, loadedDisc.name[0] ? &loadedDisc : &isoFile, sizeof(fileBrowser_file));
 	CDR_close();
 
 	// Refresh file pointers
@@ -577,6 +583,7 @@ int loadISOSwap(fileBrowser_file* file) {
 		CDR_open();
 		return -1;
 	}
+	memcpy(&loadedDisc, file, sizeof(fileBrowser_file));
 	CheckCdrom();
 	// The running game must see a disc change, not a reboot: open and close
 	// the lid instead of loading the new disc's executable (LoadCdrom would
@@ -604,8 +611,14 @@ int loadISO(fileBrowser_file* file)
 	
 	memcpy(&isoFile, file, sizeof(fileBrowser_file) );
 	
-	if(SysInit() < 0)
+	memset(&loadedDisc, 0, sizeof(fileBrowser_file));
+	loadLog[0] = '\0';
+	loadCapture = 1;
+	if(SysInit() < 0) {
+		loadCapture = 0;
 		return -1;
+	}
+	memcpy(&loadedDisc, file, sizeof(fileBrowser_file));
 	hasLoadedISO = TRUE;
 	SysReset();
 	
@@ -616,6 +629,8 @@ int loadISO(fileBrowser_file* file)
 	else {
 		if(IsCdromImage() < 0) {
 			// not a disc image: report it instead of booting into a hang
+			SysPrintf("No PlayStation data at sector 16\n");
+			loadCapture = 0;
 			SysClose();
 			hasLoadedISO = FALSE;
 			return -1;
@@ -623,6 +638,7 @@ int loadISO(fileBrowser_file* file)
 		CheckCdrom();
 		LoadCdrom();
 	}
+	loadCapture = 0;
 	
 	if(autoSave==AUTOSAVE_ENABLE) {
 		switch (nativeSaveDevice)
@@ -815,6 +831,14 @@ void SysClose()
 
 void SysPrintf(const char *fmt, ...) 
 {
+	if (loadCapture) {
+		va_list cap;
+		size_t used = strlen(loadLog);
+		va_start(cap, fmt);
+		if (used < sizeof(loadLog) - 1)
+			vsnprintf(loadLog + used, sizeof(loadLog) - used, fmt, cap);
+		va_end(cap);
+	}
 #ifdef PRINTGECKO
 	va_list list;
 	char msg[512];

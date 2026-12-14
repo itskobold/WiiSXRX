@@ -119,6 +119,11 @@ void Gui::draw()
 			{
 #ifdef WII
 				DI_Close();
+				// Disconnect the Wii Remotes (and the DS4s fakemote shows as
+				// Wii Remotes) before jumping to the loader's stub: the stub
+				// doesn't, and SYS_ResetSystem below does it itself
+				WUPC_Shutdown();
+				WPAD_Shutdown();
 #endif
 				void (*rld)() = (void (*)()) 0x80001800;
 #ifdef HW_DOL

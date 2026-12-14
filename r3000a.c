@@ -42,9 +42,10 @@ int psxInit() {
 #endif
 	Log=0;
 
-	if (psxMemInit() == -1) return -1;
+	if (psxMemInit() == -1) { SysPrintf("psxMemInit failed\n"); return -1; }
 
-	return psxCpu->Init();
+	if (psxCpu->Init() < 0) { SysPrintf("CPU core init failed\n"); return -1; }
+	return 0;
 }
 
 void psxReset() {

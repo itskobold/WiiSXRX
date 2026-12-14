@@ -100,6 +100,33 @@ NullParser::NullParser(const std::string& filename)
       : TrackParser(filename)
 {}
 
+// where the image file name of a cue sheet points: a bare name is next to
+// the cue sheet, anything with a folder in it is used as it is
+std::string CueParser::imagePath(const std::string& cue, const std::string& name)
+{
+   if (name.find_first_of("/\\") != std::string::npos)
+      return name;
+   std::string::size_type pos = cue.find_last_of("/\\");
+   if (pos == std::string::npos)
+      return name;
+   return cue.substr(0, pos + 1) + name;
+}
+
+// the number of whole frames in the image file at path
+unsigned long CueParser::fileFrames(const std::string& path)
+{
+   fileBrowser_file f;
+   memset(&f, 0, sizeof(f));
+   if (path.size() < sizeof(f.name))
+      strcpy(f.name, path.c_str());
+   if (path.size() >= sizeof(f.name) || isoFile_open(&f) != 0)
+   {
+      Exception e(std::string("Cannot open file: ") + path + "\r\n");
+      THROW(e);
+   }
+   return f.size / bytesPerFrame;
+}
+
 // parses a CUE file
 void CueParser::parse() throw(Exception)
 {
@@ -113,6 +140,9 @@ void CueParser::parse() throw(Exception)
 
    bool doneReading = true;
    string thisLine;
+      // where the current FILE starts on the disc: track times in a cue
+      // sheet count from the start of their own file
+   unsigned long fileStart = 0;
 
    try
    {
@@ -129,17 +159,21 @@ void CueParser::parse() throw(Exception)
          string firstWord = word(thisLine, 1);
          if (firstWord == "FILE")
          {
+               // the file name is whatever is in the " marks, or
+               // the second word if it isn't quoted
+            std::string name;
+            std::string::size_type firstpos = thisLine.find('"');
+            std::string::size_type lastpos = thisLine.rfind('"');
+            if (firstpos != std::string::npos && lastpos > firstpos)
+               name = thisLine.substr(firstpos + 1, lastpos - firstpos - 1);
+            else
+               name = word(thisLine, 2);
             if (cuefilename.empty())
-            {
-                  // the file name is whatever is in the " marks, or
-                  // the second word if it isn't quoted
-               std::string::size_type firstpos = thisLine.find('"');
-               std::string::size_type lastpos = thisLine.rfind('"');
-               if (firstpos != std::string::npos && lastpos > firstpos)
-                  cuefilename = thisLine.substr(firstpos + 1, lastpos - firstpos - 1);
-               else
-                  cuefilename = word(thisLine, 2);
-            }
+               cuefilename = name;
+               // the files follow each other on the disc
+            if (!files.empty())
+               fileStart += fileFrames(files.back());
+            files.push_back(imagePath(cuename, name));
          }
          else if (firstWord == "TRACK")
          {
@@ -157,6 +191,8 @@ void CueParser::parse() throw(Exception)
             {
                thisTrack.trackStart = CDTime(word(thisLine,3));
                thisTrack.trackStart += pregapLength;
+               if (fileStart != 0)
+                  thisTrack.trackStart += CDTime(fileStart, CDTime::abFrame);
                tiv.push_back(thisTrack);
                thisTrack = TrackInfo();
                doneReading = true;

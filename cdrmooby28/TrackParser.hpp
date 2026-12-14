@@ -93,6 +93,17 @@ public:
       
       // returns a string with a CUE file name if that file exists
    static std::string fileExists(const std::string& file);
+
+      // the image files the sheet names, in order, with their folders
+   inline const std::vector<std::string>& getFiles() const {return files;}
+
+      // where an image file name of the cue sheet cue points
+   static std::string imagePath(const std::string& cue, const std::string& name);
+
+private:
+   static unsigned long fileFrames(const std::string& path);
+
+   std::vector<std::string> files;
 };
 
 // this parses CloneCD CCD files

@@ -165,6 +165,7 @@ int LoadCDRplugin(char *CDRdll) {
 	LoadCdrSym1(getStatus, "CDRgetStatus");
 	LoadCdrSym0(getDriveLetter, "CDRgetDriveLetter");
 	LoadCdrSym1(getBufferSub, "CDRgetBufferSub");
+	LoadCdrSymN(readCDDA, "CDRreadCDDA");
 	LoadCdrSym0(configure, "CDRconfigure");
 	LoadCdrSym0(test, "CDRtest");
 	LoadCdrSym0(about, "CDRabout");
@@ -219,6 +220,7 @@ int LoadSPUplugin(char *SPUdll) {
 	LoadSpuSym1(writeDMAMem, "SPUwriteDMAMem");
 	LoadSpuSym1(readDMAMem, "SPUreadDMAMem");
 	LoadSpuSym1(playADPCMchannel, "SPUplayADPCMchannel");
+	LoadSpuSymN(playCDDAchannel, "SPUplayCDDAchannel");
 	LoadSpuSym1(freeze, "SPUfreeze");
 	LoadSpuSym1(async, "SPUasync");
 	LoadSpuSym1(registerCallback, "SPUregisterCallback");

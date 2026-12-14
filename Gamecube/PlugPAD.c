@@ -56,11 +56,14 @@ virtualControllers_t virtualControllers[2];
 
 controller_t* controller_ts[num_controller_t] =
 #if defined(WII) && !defined(NO_BT)
-	{ &controller_GC, &controller_Classic,
+	// Bluetooth controllers (and the DS4s fakemote shows as Wii Remotes)
+	// before GameCube pads, so a pad left in port 1 doesn't take player 1
+	{ &controller_Classic,
 	  &controller_WiimoteNunchuk,
 	  &controller_Wiimote,
 	  &controller_WiiUPro,
 	  &controller_WiiUGamepad,
+	  &controller_GC,
 	 };
 #else
 	{ &controller_GC,
@@ -121,46 +124,95 @@ void unassign_controller(int wv){
 	virtualControllers[wv].number  = -1;
 }
 
+// Automatic assignment goes by slot: player N is whatever Bluetooth
+// controller holds slot N (a Wii Remote with its extension, a Wii U Pro
+// Controller, or a DS4 that fakemote shows as a Wii Remote), and the
+// GameCube pad in port N plays alongside it (read_player). A GameCube pad
+// alone in port N is player N. GameCube pads never push a Bluetooth
+// controller into another slot.
 void auto_assign_controllers(void)
 {
 	//TODO: Map 5 or 8 controllers if multitaps are used.
-	int i,t,w;
-	int num_assigned[num_controller_t];
+	int i,t;
 
-//	init_controller_ts();
+	for(t=0; t<num_controller_t; ++t)
+		controller_ts[t]->refreshAvailable();
 
-	memset(num_assigned, 0, sizeof(num_assigned));
-
-	// Map controllers in the priority given
-	// Outer loop: virtual controllers
 	for(i=0; i<2; ++i){
-		// Middle loop: controller type
-		for(t=0; t<num_controller_t; ++t){
-			controller_t* type = controller_ts[t];
-			type->refreshAvailable();
+		controller_t* type = NULL;
+		for(t=0; t<num_controller_t && !type; ++t)
+			if(controller_ts[t] != &controller_GC && controller_ts[t]->available[i])
+				type = controller_ts[t];
+		if(!type && controller_GC.available[i])
+			type = &controller_GC;
 
-			// Inner loop: which controller
-			for(w=num_assigned[t]; w<4 && !type->available[w]; ++w, ++num_assigned[t]);
-			// If we've exhausted this type, move on
-			if(w == 4) continue;
-
-			assign_controller(i, type, w);
+		if(type){
+			// unchanged: leave it be (assign() isn't free for every type)
+			if(virtualControllers[i].control != type || virtualControllers[i].number != i ||
+			   !virtualControllers[i].inUse)
+				assign_controller(i, type, i);
 			padType[i] = type == &controller_GC ? PADTYPE_GAMECUBE : PADTYPE_WII;
-			padAssign[i] = w;
-
-			// Don't assign the next type over this one or the same controller
-			++num_assigned[t];
-			break;
+			padAssign[i] = i;
+		} else {
+			unassign_controller(i);
+			padType[i] = PADTYPE_NONE;
 		}
-		if(t == num_controller_t)
-			break;
 	}
+}
 
-	// 'Initialize' the unmapped virtual controllers
-	for(; i<2; ++i){
-		unassign_controller(i);
-		padType[i] = PADTYPE_NONE;
+// The GameCube pad playing alongside player Control's Bluetooth controller
+// (automatic assignment only), or -1
+static int gc_companion(int Control){
+	if(padAutoAssign != PADAUTOASSIGN_AUTOMATIC) return -1;
+	if(virtualControllers[Control].inUse && virtualControllers[Control].control == &controller_GC)
+		return -1;
+	return controller_GC.available[Control] ? Control : -1;
+}
+
+int player_usable(int Control){
+	return (virtualControllers[Control].inUse &&
+	        virtualControllers[Control].control != NULL &&
+	        virtualControllers[Control].number >= 0 &&
+	        virtualControllers[Control].number < 4) ||
+	       gc_companion(Control) >= 0;
+}
+
+// Either stick, whichever is pushed further from the centre
+static void pick_stick(u8* x, u8* y, u8 ox, u8 oy){
+	int d  = (*x-128)*(*x-128) + (*y-128)*(*y-128);
+	int od = (ox-128)*(ox-128) + (oy-128)*(oy-128);
+	if(od > d){ *x = ox; *y = oy; }
+}
+
+// Player Control's input: its controller's, and its companion GameCube
+// pad's on top. Returns nonzero when either asks to leave the game.
+int read_player(int Control, BUTTONS* keys){
+	int stop_requested = 0;
+	int gc = gc_companion(Control);
+
+	keys->btns.All = 0xFFFF;
+	keys->leftStickX = keys->leftStickY = keys->rightStickX = keys->rightStickY = 128;
+
+	if(virtualControllers[Control].inUse && virtualControllers[Control].control)
+		stop_requested |= virtualControllers[Control].control->GetKeys(
+			virtualControllers[Control].number, keys, virtualControllers[Control].config);
+
+	if(gc >= 0){
+		BUTTONS pad;
+		stop_requested |= controller_GC.GetKeys(gc, &pad, &controller_GC.config[Control]);
+		keys->btns.All &= pad.btns.All; // pressed is 0
+		pick_stick(&keys->leftStickX, &keys->leftStickY, pad.leftStickX, pad.leftStickY);
+		pick_stick(&keys->rightStickX, &keys->rightStickY, pad.rightStickX, pad.rightStickY);
 	}
+	return stop_requested;
+}
+
+void rumble_player(int Control, int rumble){
+	int gc = gc_companion(Control);
+	if(virtualControllers[Control].inUse && virtualControllers[Control].control)
+		virtualControllers[Control].control->rumble(virtualControllers[Control].number, rumble);
+	if(gc >= 0)
+		controller_GC.rumble(gc, rumble);
 }
 
 int load_configurations(FILE* f, controller_t* controller){

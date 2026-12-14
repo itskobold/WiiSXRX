@@ -108,6 +108,9 @@ static int PadUsable (const int pad)
 	       virtualControllers[pad].number < 4;
 }
 
+extern volatile unsigned int viRetraceCount; // GamecubeMain.cpp
+static unsigned int lastReassign;
+
 static void UpdateState (const int pad) //Note: pad = 0 or 1
 {
 	const int vib0 = global.padVibF[pad][0] ? 1 : 0;
@@ -116,6 +119,14 @@ static void UpdateState (const int pad) //Note: pad = 0 or 1
 
 	//TODO: Rework/simplify the following code & reset BUTTONS when no controller in use
 	int Control = pad;
+	// Automatic assignment follows controllers that connect, leave or change
+	// slot during the game too (every 30 retraces, about twice a second; the
+	// menu does it every frame)
+	if (padAutoAssign == PADAUTOASSIGN_AUTOMATIC && viRetraceCount - lastReassign >= 30)
+	{
+		lastReassign = viRetraceCount;
+		auto_assign_controllers();
+	}
 #if defined(WII) && !defined(NO_BT)
 	//Need to switch between Classic and WiimoteNunchuck if user swapped extensions
 	if (PadUsable(Control) && padType[Control] == PADTYPE_WII)
@@ -143,9 +154,9 @@ static void UpdateState (const int pad) //Note: pad = 0 or 1
 		PADsetMode( pad, controllerType == CONTROLLERTYPE_ANALOG ? 1 : 0);
 	}
 
-	if(PadUsable(Control))
+	if(player_usable(Control))
 	{
-		if(DO_CONTROL(Control, GetKeys, (BUTTONS*)&PAD_Data, virtualControllers[Control].config))
+		if(read_player(Control, (BUTTONS*)&PAD_Data))
 			stop = 1;
 	}
 	else
@@ -177,8 +188,8 @@ static void UpdateState (const int pad) //Note: pad = 0 or 1
 		const int was = (global.padVibF[pad][2] || global.padVibF[pad][3]);
 		global.padVibF[pad][2] = vib0;
 		global.padVibF[pad][3] = vib1;
-		if (active != was && PadUsable(pad))
-			DO_CONTROL(pad, rumble, active);
+		if (active != was && player_usable(pad))
+			rumble_player(pad, active);
 	}
 }
 

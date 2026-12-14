@@ -168,6 +168,23 @@ void PlayCDDAData::openFile(const std::string& file, int type)
    theCD->setCacheMode(FileInterface::oldMode);
 }
    
+// the emulated drive plays CD audio itself, one sector at a time
+bool PlayCDDAData::readSector(const CDTime& time, unsigned char* out)
+{
+   if (!theCD)
+      return false;
+   try {
+      theCD->seek(time);
+      unsigned char* p = theCD->getBuffer();
+      if (!p)
+         return false;
+      memcpy(out, p, bytesPerFrame);
+   } catch(...) {
+      return false;   // past the end of the disc
+   }
+   return true;
+}
+
 // start playing the data
 int PlayCDDAData::play(const CDTime& startTime)
 {

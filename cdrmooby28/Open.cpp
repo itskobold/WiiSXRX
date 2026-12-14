@@ -142,6 +142,19 @@ int CD_Play(unsigned char * sector)
    return Mooby2CDRplay(sector);
 }
 
+// reads the raw audio sector at m:s:f (absolute time, not BCD) into buffer,
+// which holds 2352 bytes of 16-bit little endian stereo samples
+long CALLBACK Mooby2CDRreadCDDA(unsigned char m, unsigned char s,
+                                unsigned char f, unsigned char *buffer)
+{
+   if (!theCD || !buffer) return -1;
+   try {
+      return theCD->readCDDA(CDTime(m, s, f), buffer) ? 0 : -1;
+   } catch(...) {
+      return -1;
+   }
+}
+
 long CALLBACK Mooby2CDRstop(void)
 {
    if (!theCD) return -1;

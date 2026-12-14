@@ -33,6 +33,11 @@
 #define FONTWORK_SIZE (128*KB)
 #define FONTWORK_LO   (FONT_HI)
 #define FONTWORK_HI   (FONTWORK_LO + FONTWORK_SIZE)
+// The sound plugin's XA / CD audio ring (44100 samples of 4 bytes). MEM1's
+// heap is nearly full once a game is loaded, so it lives here instead
+#define XARING_SIZE (176*KB)
+#define XARING_LO   (FONTWORK_HI)
+#define XARING_HI   (XARING_LO + XARING_SIZE)
 
 
 #endif

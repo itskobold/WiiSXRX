@@ -43,6 +43,7 @@ extern "C" {
 #include "../fileBrowser/fileBrowser-CARD.h"
 #include "../fileBrowser/fileBrowser-SMB.h"
 extern long Mooby2CDRgetTN(unsigned char *buffer);
+extern long Mooby2CDRgetTD(unsigned char track, unsigned char *buffer);
 }
 
 void Func_PrevPage();
@@ -629,11 +630,10 @@ static void addCue(const fileBrowser_file& cue, const char* folder)
 
 	DiscEntry disc;
 	memset(&disc.file, 0, sizeof(disc.file));
-	// Hand the plugin the cue sheet, so it finds it whatever the image is
-	// called. It reads only the first file of a multi-file sheet, with track
-	// times that are wrong for it: give it that image alone, as before.
-	// It can't read a cue sheet from DVD either.
-	if (files == 1 && !onDVD())
+	// Hand the plugin the cue sheet: it finds the image(s) whatever they are
+	// called, and the tracks of a disc kept as one file per track. It can't
+	// read a cue sheet from DVD: there it gets the first image alone.
+	if (!onDVD())
 		memcpy(&disc.file, &cue, sizeof(disc.file));
 	else if (!fileThere(image, &disc.file))
 		return;
@@ -756,11 +756,12 @@ static void nameGames()
 // ---- the list ----
 
 extern BOOL hasLoadedISO;
+extern fileBrowser_file loadedDisc;
 
-// the disc in the drive: the plugin has replaced isoFile with its image
+// the disc in the drive
 static bool isCurrentDisc(const DiscEntry& d)
 {
-	return hasLoadedISO && !strcasecmp(d.image.c_str(), isoFile.name);
+	return hasLoadedISO && !strcasecmp(d.file.name, loadedDisc.name);
 }
 
 static void showList(int game, int page, int focus)
@@ -948,7 +949,13 @@ static void loadDisc(fileBrowser_file* file, const char* shownName)
 			strcat(RomInfo,buffer);
 			sprintf(buffer,"CD-ROM ID: %s\n", CdromId);
 			strcat(RomInfo,buffer);
-			sprintf(buffer,"CD size: %u Mb\n",isoFile.size/1024/1024);
+			{	// from the lead-out: a disc may be one file per track
+				unsigned char td[4];
+				unsigned int bytes = isoFile.size;
+				if (Mooby2CDRgetTD(0, td) == 0)
+					bytes = ((td[2]*60 + td[1])*75 + td[0] - 150) * 2352u;
+				sprintf(buffer,"CD size: %u Mb\n",bytes/1024/1024);
+			}
 			strcat(RomInfo,buffer);
 			sprintf(buffer,"Region: %s\n",(!Config.PsxType) ? "NTSC":"PAL");
 			strcat(RomInfo,buffer);
@@ -982,7 +989,10 @@ static void loadDisc(fileBrowser_file* file, const char* shownName)
 			menu::MessageBox::getInstance().setMessage(RomInfo);
 		}
 		else		// If not.
-		{
+		{	// with what the emulator printed while trying
+			extern char loadLog[320];
+			snprintf(feedback_string, sizeof(feedback_string), "Failed to load ISO\n%s\n\n%s",
+			         filenameFromAbsPath(file->name), loadLog);
 			menu::MessageBox::getInstance().setMessage(feedback_string);
 		}
 

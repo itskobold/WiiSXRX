@@ -153,6 +153,42 @@ private:
    UncompressedFileInterface();
 };
 
+// interface to a disc kept as one file per track (a cue sheet naming
+// several files): the files follow each other on the disc. Only one file
+// of the slot is open at a time; reads switch files as they cross them.
+class MultiFileInterface : public FileInterface
+{
+public:
+   explicit MultiFileInterface(const std::vector<std::string>& files)
+      : FileInterface(1, UncompressedBufferFrames), names(files), current(-1),
+        slot(0)
+   {}
+
+   virtual ~MultiFileInterface() {}
+
+      // opens every file named in the constructor; str names the disc
+   virtual void openFile(const std::string& str, int type)
+      throw(Exception);
+
+protected:
+   virtual void seekUnbuffered(const CDTime& cdt)
+      throw(std::exception, Exception);
+
+private:
+   MultiFileInterface();
+   void usePart(int i);
+
+   struct Part
+   {
+      fileBrowser_file file;
+      unsigned long start;   // byte offset on the disc image
+   };
+   std::vector<std::string> names;
+   std::vector<Part> parts;
+   int current;
+   int slot;
+};
+
 // i optimized this function so the CDTimes don't need to use the timeConvert() function
 // with all the + operations.  If the data is buffered, it should return very quickly.
 // This only ensures that one frame is available at bufferPointer, but that should be

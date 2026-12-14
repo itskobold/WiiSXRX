@@ -126,7 +126,6 @@ static struct SubQ *subq;
 
 #define StopCdda() { \
 	if (cdr.Play) { \
-		if (!Config.Cdda) CDR_stop(); \
 		cdr.StatP &= ~0x80; \
 		cdr.Play = FALSE; \
 	} \
@@ -153,7 +152,150 @@ static int cdrTransferValid() {
 		cdr.pTransfer >= cdr.Transfer && cdr.pTransfer <= cdr.Transfer + sizeof(cdr.Transfer);
 }
 
+/* CD audio (CdlPlay)
+
+   The drive plays audio tracks itself: while cdr.Play is set, the CD read
+   interrupt slot (free, since playing and reading exclude each other) fires
+   once per sector at single speed. Each tick hands the sector to the SPU,
+   moves cdr.SetSectorPlay on, sends report interrupts when the game asked
+   for them and stops at the end of the track (autopause) or of the disc
+   with a DataEnd interrupt. */
+
+static int cddaPosValid;  // the head is where the last play left it
+static unsigned char cddaSector[2352] __attribute__((aligned(32)));
+
+static int msf2lba(const unsigned char *msf) {
+	return (msf[0] * 60 + msf[1]) * 75 + msf[2];
+}
+
+static void lba2msf(int lba, unsigned char *msf) {
+	if (lba < 0) lba = 0;
+	msf[0] = lba / 75 / 60;
+	msf[1] = (lba / 75) % 60;
+	msf[2] = lba % 75;
+}
+
+/* where track t starts (t = 0: the lead-out); -1 if there's no such track */
+static int cddaTrackStart(int t) {
+	unsigned char td[4];
+	if (CDR_getTD((unsigned char)t, td) == -1) return -1;
+	return (td[2] * 60 + td[1]) * 75 + td[0];   // f, s, m
+}
+
+static int cddaLastTrack(void) {
+	unsigned char tn[6];
+	if (CDR_getTN(tn) == -1 || tn[1] < 1) return 1;
+	return tn[1];
+}
+
+/* An audio track's 2 second pregap belongs to it: games often seek to the
+   whole second GetTD reports, which is a little before the track */
+#define CDDA_PREGAP 150
+
+static int cddaTrackAt(int lba) {
+	int t, start;
+	for (t = cddaLastTrack(); t > 1; t--) {
+		start = cddaTrackStart(t);
+		if (start >= 0 && lba >= start - CDDA_PREGAP) return t;
+	}
+	return 1;
+}
+
+/* the first sector after track t */
+static int cddaTrackEnd(int t, int last) {
+	int next;
+	if (t < last) {
+		next = cddaTrackStart(t + 1);
+		if (next >= 0) return next - CDDA_PREGAP;
+	}
+	next = cddaTrackStart(0);
+	return next >= 0 ? next : 0x7fffffff;
+}
+
+static void cddaStart(int lba) {
+	lba2msf(lba, cdr.SetSectorPlay);
+	cdr.CurTrack = cddaTrackAt(lba);
+	cddaPosValid = 1;
+	CDREAD_INT(cdReadTime);
+}
+
+/* the subchannel Q position of the sector being played: track, index,
+   relative m:s:f, absolute m:s:f (all BCD) */
+static void cddaPosition(unsigned char *q) {
+	unsigned char msf[3];
+	int lba = msf2lba(cdr.SetSectorPlay);
+	int track = cdr.Play ? cdr.CurTrack : cddaTrackAt(lba);
+	int start = cddaTrackStart(track);
+	int rel = lba - start;
+
+	if (start < 0) rel = 0;
+	q[0] = itob(track);
+	q[1] = rel >= 0 ? 1 : 0;   // index 0 counts down to the track
+	lba2msf(rel >= 0 ? rel : -rel, msf);
+	q[2] = itob(msf[0]); q[3] = itob(msf[1]); q[4] = itob(msf[2]);
+	q[5] = itob(cdr.SetSectorPlay[0]);
+	q[6] = itob(cdr.SetSectorPlay[1]);
+	q[7] = itob(cdr.SetSectorPlay[2]);
+}
+
+void cdrPlayInterrupt() {
+	int lba = msf2lba(cdr.SetSectorPlay);
+	int last = cddaLastTrack();
+
+	if (lba >= cddaTrackEnd(cdr.CurTrack, last)) {
+		if ((cdr.Mode & 0x2) || cdr.CurTrack >= last) {
+			// autopause or the end of the disc: stop and say so, once the
+			// guest has taken the interrupt before
+			if (cdr.Stat) {
+				CDREAD_INT(0x800);
+				return;
+			}
+			StopCdda();
+			SetResultSize(1);
+			cdr.Result[0] = cdr.StatP;
+			cdr.Stat = DataEnd;
+			psxHu32ref(0x1070) |= SWAP32((u32)0x4);
+			psxRegs.interrupt |= 0x80000000;
+			return;
+		}
+		cdr.CurTrack++;
+	}
+
+	if (!Config.Cdda && !cdr.Muted &&   /* 0: CD audio on */
+	    CDR_readCDDA != NULL && SPU_playCDDAchannel != NULL) {
+		start_section(CDR_SECTION);
+		if (CDR_readCDDA(cdr.SetSectorPlay[0], cdr.SetSectorPlay[1],
+		                 cdr.SetSectorPlay[2], cddaSector) == 0)
+			SPU_playCDDAchannel((short *)cddaSector, sizeof(cddaSector));
+		end_section(CDR_SECTION);
+	}
+
+	// report mode: every 10th sector, absolute and relative times in turn
+	if ((cdr.Mode & 0x4) && cdr.Stat == NoIntr && (cdr.SetSectorPlay[2] % 10) == 0) {
+		unsigned char q[8];
+		cddaPosition(q);
+		SetResultSize(8);
+		cdr.Result[0] = cdr.StatP;
+		cdr.Result[1] = q[0];
+		cdr.Result[2] = q[1];
+		if ((cdr.SetSectorPlay[2] / 10) % 2 == 0) {
+			cdr.Result[3] = q[5]; cdr.Result[4] = q[6]; cdr.Result[5] = q[7];
+		} else {
+			cdr.Result[3] = q[2]; cdr.Result[4] = q[3] | 0x80; cdr.Result[5] = q[4];
+		}
+		cdr.Result[6] = 0;   // peak level
+		cdr.Result[7] = 0;
+		cdr.Stat = DataReady;
+		psxHu32ref(0x1070) |= SWAP32((u32)0x4);
+		psxRegs.interrupt |= 0x80000000;
+	}
+
+	lba2msf(lba + 1, cdr.SetSectorPlay);
+	CDREAD_INT(cdReadTime);
+}
+
 void ReadTrack() {
+	cddaPosValid = 0;   // the head moves to read
 	cdr.Prev[0] = itob(cdr.SetSector[0]);
 	cdr.Prev[1] = itob(cdr.SetSector[1]);
 	cdr.Prev[2] = itob(cdr.SetSector[2]);
@@ -339,7 +481,11 @@ void cdrInterrupt() {
 			SetResultSize(8);
 			subq = (struct SubQ *)CDR_getBufferSub();
 
-			if (subq != NULL) {
+			if (cddaPosValid) {
+				// playing (or paused in) an audio track
+				cddaPosition(cdr.Result);
+			}
+			else if (subq != NULL) {
 				cdr.Result[0] = subq->TrackNumber;
 				cdr.Result[1] = subq->IndexNumber;
 				memcpy(cdr.Result+2, subq->TrackRelativeAddress, 3);
@@ -622,7 +768,10 @@ void cdrInterrupt() {
 void cdrReadInterrupt() {
 	u8 *buf;
 
-	if (!cdr.Reading) return;
+	if (!cdr.Reading) {
+		if (cdr.Play) cdrPlayInterrupt();
+		return;
+	}
 
 	if (cdr.Stat) {
 		CDREAD_INT(0x800);
@@ -821,24 +970,37 @@ void cdrWrite1(unsigned char rt) {
     		AddIrqQueue(cdr.Cmd, 0x800);
         	break;
 
-    	case CdlPlay:
-        	if (!cdr.SetSector[0] && !cdr.SetSector[1] && !cdr.SetSector[2]) {
-            	if (CDR_getTN(cdr.ResultTN) != -1) {
-	                if (cdr.CurTrack > cdr.ResultTN[1]) cdr.CurTrack = cdr.ResultTN[1];
-                    if (CDR_getTD((unsigned char)(cdr.CurTrack), cdr.ResultTD) != -1) {
-		               	int tmp = cdr.ResultTD[2];
-                        cdr.ResultTD[2] = cdr.ResultTD[0];
-						cdr.ResultTD[0] = tmp;
-	                    if (!Config.Cdda) CDR_play(cdr.ResultTD);
-					}
-                }
+    	case CdlPlay: {
+			int start = -1;
+			StopReading();
+			// a track number parameter plays that track from its start
+			if (cdr.ParamC > 0 && cdr.Param[0] != 0)
+				start = cddaTrackStart(btoi(cdr.Param[0]));
+			if (start < 0) {
+				if (!cdr.Seeked) {          // a Setloc not used yet
+					start = msf2lba(cdr.SetSector);
+					cdr.Seeked = 1;
+				}
+				else if (cddaPosValid)      // resume where play stopped
+					start = msf2lba(cdr.SetSectorPlay);
+				else
+					start = msf2lba(cdr.SetSector);
 			}
-    		else if (!Config.Cdda) CDR_play(cdr.SetSector);
+			if (start == 0) {
+				// no position: the current track (Forward/Backward pick it)
+				int last = cddaLastTrack();
+				if (cdr.CurTrack > last) cdr.CurTrack = last;
+				if (cdr.CurTrack < 1) cdr.CurTrack = 1;
+				start = cddaTrackStart(cdr.CurTrack);
+				if (start < 0) start = 150;
+			}
+			cddaStart(start);
     		cdr.Play = 1;
 			cdr.Ctrl |= 0x80;
     		cdr.Stat = NoIntr;
     		AddIrqQueue(cdr.Cmd, 0x800);
     		break;
+		}
 
     	case CdlForward:
 			if (cdr.CurTrack < 0xaa)
@@ -858,6 +1020,7 @@ void cdrWrite1(unsigned char rt) {
 
     	case CdlReadN:
 			cdr.Irq = 0;
+			StopCdda();
 			StopReading();
 			cdr.Ctrl|= 0x80;
         	cdr.Stat = NoIntr;
@@ -961,6 +1124,7 @@ void cdrWrite1(unsigned char rt) {
 
     	case CdlSeekL:
 //			((u32 *)cdr.SetSectorSeek)[0] = ((u32 *)cdr.SetSector)[0];
+			StopCdda();
 			cdr.Ctrl |= 0x80;
     		cdr.Stat = NoIntr;
     		AddIrqQueue(cdr.Cmd, 0x800);
@@ -968,6 +1132,7 @@ void cdrWrite1(unsigned char rt) {
 
     	case CdlSeekP:
 //        	((u32 *)cdr.SetSectorSeek)[0] = ((u32 *)cdr.SetSector)[0];
+			StopCdda();
 			cdr.Ctrl |= 0x80;
     		cdr.Stat = NoIntr;
     		AddIrqQueue(cdr.Cmd, 0x800);
@@ -987,6 +1152,7 @@ void cdrWrite1(unsigned char rt) {
 
     	case CdlReadS:
 			cdr.Irq = 0;
+			StopCdda();
 			StopReading();
 			cdr.Ctrl |= 0x80;
     		cdr.Stat = NoIntr;
@@ -1161,6 +1327,7 @@ void psxDma3(u32 madr, u32 bcr, u32 chcr) {
 
 void cdrReset() {
 	memset(&cdr, 0, sizeof(cdr));
+	cddaPosValid = 0;
 	cdr.pTransfer = cdr.Transfer;
 	cdr.Muted = 0; // the drive starts unmuted
 	cdr.CurTrack = 1;
@@ -1183,6 +1350,7 @@ int cdrFreeze(gzFile f, int Mode) {
 		if (tmp > sizeof(cdr.Transfer)) tmp = 0;
 		cdr.pTransfer = cdr.Transfer + tmp;
 		if (cdr.ResultC > sizeof(cdr.Result)) cdr.ResultC = sizeof(cdr.Result);
+		cddaPosValid = cdr.Play;
 		if (cdr.ParamP > sizeof(cdr.Param)) cdr.ParamP = sizeof(cdr.Param);
 	}
 
