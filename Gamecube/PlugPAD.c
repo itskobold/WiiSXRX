@@ -207,6 +207,19 @@ int read_player(int Control, BUTTONS* keys){
 	return stop_requested;
 }
 
+// The menu buttons (each controller's menu combo, Home on a Bluetooth
+// controller, Start+Z held on a GameCube pad) are checked every frame as well
+// as when the game reads its pads, so like the Reset button they work while
+// a game isn't reading them (loading, FMV)
+void check_menu_buttons(void){
+	int i;
+	for(i=0; i<2; ++i){
+		BUTTONS keys;
+		if(player_usable(i) && read_player(i, &keys))
+			stop = 1;
+	}
+}
+
 void rumble_player(int Control, int rumble){
 	int gc = gc_companion(Control);
 	if(virtualControllers[Control].inUse && virtualControllers[Control].control)

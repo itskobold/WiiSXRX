@@ -27,6 +27,7 @@
 
 #include <string.h>
 #include <ogc/pad.h>
+#include <ogc/lwp_watchdog.h>
 #include "controller.h"
 #include "../wiiSXconfig.h"
 
@@ -83,6 +84,29 @@ static button_t menu_combos[] = {
 };
 
 u32 gc_connected;
+
+// Holding Start+Z for MENU_HOLD_MS opens the menu
+static u64  startHeldSince[4]; // 0: Start+Z isn't held
+static char startHoldUsed[4];  // this hold already opened the menu
+
+static int startHoldOpensMenu(int Control, unsigned int b)
+{
+	if((b & (PAD_BUTTON_START|PAD_TRIGGER_Z)) != (PAD_BUTTON_START|PAD_TRIGGER_Z)){
+		startHeldSince[Control] = 0;
+		startHoldUsed[Control] = 0;
+		return 0;
+	}
+	if(startHoldUsed[Control]) return 0; // wait for them to be let go
+	u64 now = gettime();
+	if(!startHeldSince[Control]){
+		startHeldSince[Control] = now ? now : 1;
+		return 0;
+	}
+	if(ticks_to_millisecs(diff_ticks(startHeldSince[Control], now)) < MENU_HOLD_MS)
+		return 0;
+	startHoldUsed[Control] = 1;
+	return 1;
+}
 
 static unsigned int getButtons(int Control)
 {
@@ -173,7 +197,8 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 	c->rightStickX = GCtoPSXAnalog(stickX);
 	c->rightStickY = GCtoPSXAnalog(config->invertedYR ? stickY : -stickY);
 
-	// Return 1 if whether the exit button(s) are pressed
+	// Return 1 if the exit button(s) are pressed, or Start+Z has been held
+	if(startHoldOpensMenu(Control, b)) return 1;
 	return isHeld(config->exit) ? 0 : 1;
 }
 

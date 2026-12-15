@@ -55,19 +55,21 @@ void Func_Settings();
 void Func_Credits();
 void Func_ExitToLoader();
 void Func_PlayGame();
+void Func_SwapCD();
 
-#define NUM_MAIN_BUTTONS 6
+#define NUM_MAIN_BUTTONS 7
 #define FRAME_BUTTONS mainFrameButtons
 #define FRAME_STRINGS mainFrameStrings
 
-char FRAME_STRINGS[7][20] =
+char FRAME_STRINGS[8][20] =
 	{ "Load CD",
 	  "Current CD",
 	  "Settings",
 	  "Credits",
 	  "Quit",
 	  "Play Game",
-	  "Resume Game"};
+	  "Resume Game",
+	  "Swap CD"};
 
 
 struct ButtonInfo
@@ -87,13 +89,15 @@ struct ButtonInfo
 	ButtonFunc		returnFunc;
 } FRAME_BUTTONS[NUM_MAIN_BUTTONS] =
 { //	button	buttonStyle	buttonString		x		y		width	height	Up	Dwn	Lft	Rt	clickFunc				returnFunc
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[0],	315.0,	 60.0,	200.0,	56.0,	 5,	 1,	-1,	-1,	Func_LoadROM,			NULL }, // Load ROM
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[1],	315.0,	120.0,	200.0,	56.0,	 0,	 2,	-1,	-1,	Func_CurrentROM,		NULL }, // Current ROM
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[2],	315.0,	180.0,	200.0,	56.0,	 1,	 3,	-1,	-1,	Func_Settings,			NULL }, // Settings
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[3],	315.0,	240.0,	200.0,	56.0,	 2,	 4,	-1,	-1,	Func_Credits,			NULL }, // Credits
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[4],	315.0,	300.0,	200.0,	56.0,	 3,	 5,	-1,	-1,	Func_ExitToLoader,		NULL }, // Exit to Loader
-	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[5],	315.0,	360.0,	200.0,	56.0,	 4,	 0,	-1,	-1,	Func_PlayGame,			NULL }, // Play/Resume Game
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[0],	315.0,	105.0,	200.0,	56.0,	 5,	 6,	-1,	-1,	Func_LoadROM,			NULL }, // Load ROM
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[1],	315.0,	225.0,	200.0,	56.0,	 6,	 2,	-1,	-1,	Func_CurrentROM,		NULL }, // Current ROM
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[2],	315.0,	285.0,	200.0,	56.0,	 1,	 3,	-1,	-1,	Func_Settings,			NULL }, // Settings
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[3],	315.0,	345.0,	200.0,	56.0,	 2,	 4,	-1,	-1,	Func_Credits,			NULL }, // Credits
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[4],	315.0,	405.0,	200.0,	56.0,	 3,	 5,	-1,	-1,	Func_ExitToLoader,		NULL }, // Exit to Loader
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[5],	315.0,	 45.0,	200.0,	56.0,	 4,	 0,	-1,	-1,	Func_PlayGame,			NULL }, // Play/Resume Game
+	{	NULL,	BTN_A_NRM,	FRAME_STRINGS[7],	315.0,	165.0,	200.0,	56.0,	 0,	 1,	-1,	-1,	Func_SwapCD,			NULL }, // Swap CD
 };
+#define PLAY_BUTTON 5
 
 MainFrame::MainFrame()
 {
@@ -124,6 +128,14 @@ MainFrame::MainFrame()
 
 }
 
+extern BOOL hasLoadedISO;
+
+// The cursor starts on Play/Resume Game once a CD is loaded, on Load CD before
+void MainFrame::updateDefaultFocus()
+{
+	setDefaultFocus(FRAME_BUTTONS[hasLoadedISO ? PLAY_BUTTON : 0].button);
+}
+
 MainFrame::~MainFrame()
 {
 	for (int i = 0; i < NUM_MAIN_BUTTONS; i++)
@@ -136,12 +148,14 @@ MainFrame::~MainFrame()
 
 extern MenuContext *pMenuContext;
 
+extern int loadRomMode;
+
+// Discs always come from the SD card: straight to its game list
 void Func_LoadROM()
 {
-	pMenuContext->setActiveFrame(MenuContext::FRAME_LOADROM,FileBrowserFrame::FILEBROWSER_LOADISO);
+	loadRomMode = FileBrowserFrame::FILEBROWSER_LOADISO;
+	Func_LoadFromSD();
 }
-
-extern BOOL hasLoadedISO;
 
 void Func_CurrentROM()
 {
@@ -228,6 +242,56 @@ void go(void);
 
 extern char menuActive;
 extern char autoSave;
+
+// The main menu is left with Home on a Bluetooth controller (a DS4's PS
+// button under fakemote), as in game, or Start on a GameCube pad (no hold,
+// unlike the Start+Z hold that opens the menu in game)
+static bool gcMenuButtonsHeld(int i)
+{
+	return (PAD_ButtonsHeld(i) & PAD_BUTTON_START) != 0;
+}
+
+static bool homeHeld(int i)
+{
+#ifdef HW_RVL
+	WPADData* wiiPad = WPAD_Data(i);
+	if(wiiPad->err == WPAD_ERR_NONE &&
+	   (wiiPad->btns_h & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME))) return true;
+	WUPCData* data = WUPC_Data(i);
+	if(data != NULL && (data->button & WPAD_CLASSIC_BUTTON_HOME)) return true;
+	if(i == 0)
+	{
+		const WiiDRCData* drc = WiiDRC_Data();
+		if(drc != NULL && (drc->button & WIIDRC_BUTTON_HOME)) return true;
+	}
+#endif
+	return false;
+}
+
+static bool menuButtonHeld(int i)
+{
+	return homeHeld(i) || gcMenuButtonsHeld(i);
+}
+
+// A menu button only counts once they've all been let go, so the press
+// that opened the menu doesn't leave it again
+static bool menuButtonsArmed = false;
+
+// Called every frame the main menu is up
+void MainFrame_checkMenuButtons()
+{
+	bool held = false;
+	for (int i=0; i<4; i++)
+		if(menuButtonHeld(i)) held = true;
+
+	if(!held)
+		menuButtonsArmed = true;
+	else if(menuButtonsArmed && hasLoadedISO)
+	{
+		menuButtonsArmed = false;
+		Func_PlayGame();
+	}
+}
 extern "C" char mcd1Written;
 extern "C" char mcd2Written;
 extern "C" unsigned int usleep(unsigned int us);
@@ -240,7 +304,8 @@ void Func_PlayGame()
 		return;
 	}
 	
-	//Wait until 'A' button released before play/resume game
+	//Wait until 'A' (and the menu buttons) are released before play/resume
+	//game, so the game doesn't see them or go straight back to the menu
 	menu::Cursor::getInstance().setFreezeAction(true);
 	menu::Focus::getInstance().setFreezeAction(true);
 	int buttonHeld = 1;
@@ -251,6 +316,7 @@ void Func_PlayGame()
 		for (int i=0; i<4; i++)
 		{
 			if(PAD_ButtonsHeld(i) & PAD_BUTTON_A) buttonHeld++;
+			if(menuButtonHeld(i)) buttonHeld++;
 #ifdef HW_RVL
 			WPADData* wiiPad = WPAD_Data(i);
 			if(wiiPad->err == WPAD_ERR_NONE && wiiPad->btns_h & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) buttonHeld++;
@@ -285,6 +351,7 @@ void Func_PlayGame()
 	_break();
 #endif
 	menuActive = 1;
+	menuButtonsArmed = false; // the menu may have been opened with one
 	pauseInput();
 	pauseAudio();
 
@@ -353,6 +420,9 @@ void Func_PlayGame()
 #endif
 	FRAME_BUTTONS[5].buttonString = FRAME_STRINGS[6];
 	menu::Cursor::getInstance().clearCursorFocus();
+	// back on Resume Game
+	((MainFrame*)pMenuContext->getFrame(MenuContext::FRAME_MAIN))->updateDefaultFocus();
+	menu::Focus::getInstance().clearPrimaryFocus();
 }
 
 void Func_SetPlayGame()

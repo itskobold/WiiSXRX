@@ -90,6 +90,8 @@ bool MenuContext::isRunning()
 	bool isRunning = true;
 //	printf("MenuContext isRunning\n");
 	draw();
+	if(currentActiveFrame == mainFrame)
+		MainFrame_checkMenuButtons();
 
 /*	PADStatus* gcPad = menu::Input::getInstance().getPad();
 	if(gcPad[0].button & PAD_BUTTON_START)
@@ -105,6 +107,7 @@ void MenuContext::setActiveFrame(int frameIndex)
 
 	switch(frameIndex) {
 	case FRAME_MAIN:
+		mainFrame->updateDefaultFocus();
 		currentActiveFrame = mainFrame;
 		break;
 	case FRAME_LOADROM:

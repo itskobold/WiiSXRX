@@ -198,10 +198,19 @@ void Func_ResetROM()
 	Func_SetPlayGame();
 }
 
+extern int loadRomMode;
+
+// Also on the main menu. Discs always come from the SD card.
 void Func_SwapCD()
 {
+	if(!hasLoadedISO)
+	{
+		menu::MessageBox::getInstance().setMessage("Please load a CD first");
+		return;
+	}
 	//Call Filebrowser with "Swap CD"
-	pMenuContext->setActiveFrame(MenuContext::FRAME_LOADROM,FileBrowserFrame::FILEBROWSER_SWAPCD);
+	loadRomMode = FileBrowserFrame::FILEBROWSER_SWAPCD;
+	Func_LoadFromSD();
 }
 
 extern "C" char mcd1Written;

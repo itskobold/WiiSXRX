@@ -143,6 +143,9 @@ extern virtualControllers_t virtualControllers[2];
 // the same port alongside it (PlugPAD.c)
 int player_usable(int Control);
 int read_player(int Control, BUTTONS* keys);
+void check_menu_buttons(void);
+// How long Start+Z is held on a GameCube pad to open (or leave) the menu
+#define MENU_HOLD_MS 1000
 void rumble_player(int Control, int rumble);
 
 // List of all the defined controller_t's

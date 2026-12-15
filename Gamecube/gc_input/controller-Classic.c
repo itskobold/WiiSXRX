@@ -216,7 +216,10 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 	c->rightStickX = CCtoPSXAnalog(stickX);
 	c->rightStickY = CCtoPSXAnalog(config->invertedYR ? stickY : -stickY);
 
-	// Return 1 if whether the exit button(s) are pressed
+	// Return 1 if the exit button(s) are pressed. Home (the PS button of a
+	// DS4 under fakemote) always opens the menu, on the Classic Controller
+	// or on the Wii Remote it's plugged into.
+	if(wpad->btns_h & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) return 1;
 	return isHeld(config->exit) ? 0 : 1;
 }
 

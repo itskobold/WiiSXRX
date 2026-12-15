@@ -93,6 +93,7 @@ void SysUpdate();
 void SysRunGui();
 void SysMessage(char *fmt, ...);
 void LidInterrupt();
+void check_menu_buttons(void);
 }
 
 unsigned int* xfb[2] = { NULL, NULL };	/*** Framebuffers ***/
@@ -211,11 +212,7 @@ void loadSettings(int argc, char *argv[])
 	// Default Settings
 	audioEnabled     = 1; // Audio
 	volume           = VOLUME_MEDIUM;
-#ifdef RELEASE
 	showFPSonScreen  = 0; // Don't show FPS on Screen
-#else
-	showFPSonScreen  = 1; // Show FPS on Screen
-#endif
 	printToScreen    = 1; // Show DEBUG text on screen
 	printToSD        = 0; // Disable SD logging
 	frameLimit		 = 1; // Auto limit FPS
@@ -883,6 +880,7 @@ int framesdone = 0;
 void SysUpdate() 
 {
 	framesdone++;
+	check_menu_buttons();
 #ifdef PROFILE
 	refresh_stat();
 #endif

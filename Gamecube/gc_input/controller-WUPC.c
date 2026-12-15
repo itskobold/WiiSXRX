@@ -196,7 +196,8 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 		c->rightStickY = convertToPSRange(config->invertedYR ? sy : -sy);
 	}
 
-	// Return 1 if whether the exit button(s) are pressed
+	// Return 1 if the exit button(s) are pressed. Home always opens the menu.
+	if(b & WPAD_CLASSIC_BUTTON_HOME) return 1;
 	return isHeld(config->exit) ? 0 : 1;
 }
 
