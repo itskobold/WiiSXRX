@@ -45,6 +45,7 @@ extern "C" {
 #include "../fileBrowser/fileBrowser-libfat.h"
 #include "../fileBrowser/fileBrowser-CARD.h"
 #include "../fileBrowser/fileBrowser-SMB.h"
+#include "../save_snapshot.h"
 //#include "../main/gc_dvd.h"
 }
 #include <ogc/dvd.h>
@@ -147,6 +148,7 @@ MainFrame::~MainFrame()
 }
 
 extern MenuContext *pMenuContext;
+extern GXRModeObj *vmode;
 
 extern int loadRomMode;
 
@@ -389,6 +391,13 @@ void Func_PlayGame()
       if (mcd2Written) {
         if (SaveMcd(2,saveFile_dir)) mcd2Written = 0;
         else ok = false;
+      }
+      // The game's picture beside its saves (<ROM name>.png), for the loader's
+      // game preview: the TV still shows the game's last frame here
+      if (ok && (nativeSaveDevice==NATIVESAVEDEVICE_SD || nativeSaveDevice==NATIVESAVEDEVICE_USB)) {
+        char snapPath[512];
+        if (SaveSnapshotPath(snapPath, sizeof(snapPath), saveFile_dir->name, isoFile.name))
+          SaveSnapshotPNG(snapPath, VIDEO_GetCurrentFramebuffer(), vmode->fbWidth, vmode->xfbHeight);
       }
       saveFile_deinit(saveFile_dir);
     	if (ok) {  //saved all of them ok	
