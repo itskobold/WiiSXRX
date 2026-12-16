@@ -330,6 +330,7 @@ void sioInterrupt() {
 	psxRegs.interrupt|= 0x80000000;
 }
 
+void FormatMcd(char *cardData);
 //call me from menu, takes slot and save path as args
 int LoadMcd(int mcd, fileBrowser_file *savepath) {
 	int temp = 0;
@@ -354,11 +355,10 @@ int LoadMcd(int mcd, fileBrowser_file *savepath) {
 		  ret = 1;
 	}
 	else {
-		if(CreateMcd(mcd, &saveFile)) {  //created ok
-		  saveFile.offset = 0;
-			if(saveFile_readFile(&saveFile, data, MCD_SIZE)==MCD_SIZE)
-			  ret = 1;
-		}
+		// No card yet: a blank one in memory only. Nothing is written while the game loads (a new
+		// file on the USB drive here crashed the game after the BIOS); quitting saves it, as any
+		// card. Not "loaded" either: there was no save to find.
+		FormatMcd(data);
 	}
 	return ret;
 }
@@ -401,11 +401,8 @@ int SaveMcds(fileBrowser_file *mcd1, fileBrowser_file *mcd2) {
   return 0;
 }
 
-bool CreateMcd(int slot, fileBrowser_file *mcd) {
-	char *cardData;
-	if (slot == 1) cardData = Mcd1Data;
-	else /*(slot == 2)*/ cardData = Mcd2Data;
-
+// a blank (formatted) memory card image
+void FormatMcd(char *cardData) {
 	int i=0, j=0, curPos =0;
 
 	// setup header
@@ -427,6 +424,14 @@ bool CreateMcd(int slot, fileBrowser_file *mcd) {
 	//blank out the rest
 	for(i = curPos; i < MCD_SIZE; i++)
 	  cardData[i] = 0;
+}
+
+bool CreateMcd(int slot, fileBrowser_file *mcd) {
+	char *cardData;
+	if (slot == 1) cardData = Mcd1Data;
+	else /*(slot == 2)*/ cardData = Mcd2Data;
+
+	FormatMcd(cardData);
 	if(saveFile_writeFile(mcd, cardData, MCD_SIZE)==MCD_SIZE)
 	  return 1;
 	return 0;

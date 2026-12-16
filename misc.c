@@ -506,7 +506,31 @@ static int GetSPUFreezeSize() {
 	return size;
 }
 
-int SaveState() {
+#ifdef HW_RVL
+/* Save states on the USB drive: mounted first if it isn't yet (it stays mounted) */
+static int SaveStateFile();
+static int LoadStateFile();
+
+static int withStatesDevice(int (*access)()) {
+	int usb = saveStateDevice == SAVESTATEDEVICE_USB;
+	if(usb && !fileBrowser_libfat_init(&saveStatesDir_libfat_USB))
+		return 0;
+	int ret = access();
+	if(usb)
+		fileBrowser_libfat_deinit(&saveStatesDir_libfat_USB);
+	return ret;
+}
+
+int SaveState() { return withStatesDevice(SaveStateFile); }
+int LoadState() { return withStatesDevice(LoadStateFile); }
+#else
+static int SaveStateFile();
+static int LoadStateFile();
+int SaveState() { return SaveStateFile(); }
+int LoadState() { return LoadStateFile(); }
+#endif
+
+static int SaveStateFile() {
    
   gzFile f;
   GPUFreeze_t *gpufP;
@@ -598,7 +622,7 @@ save_error:
 	return 0; // callers treat 0 as failure
 }
 
-int LoadState() {
+static int LoadStateFile() {
 	gzFile f;
 	GPUFreeze_t *gpufP;
 	SPUFreeze_t *spufP;

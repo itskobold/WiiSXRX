@@ -30,6 +30,7 @@ extern fileBrowser_file topLevel_libfat_Default;  //GC SD Slots & Wii Front SD S
 extern fileBrowser_file topLevel_libfat_USB;      //Wii only, USB
 extern fileBrowser_file saveDir_libfat_Default;   //GC SD Slots & Wii Front SD Slot
 extern fileBrowser_file saveDir_libfat_USB;       //Wii only, USB
+extern fileBrowser_file saveStatesDir_libfat_USB; //Wii only, USB: save states
 extern fileBrowser_file biosDir_libfat_Default;   //GC SD Slots & Wii Front SD Slot
 extern fileBrowser_file biosDir_libfat_USB;       //Wii only, USB
 

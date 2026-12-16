@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include <unistd.h>
+#include <sys/stat.h>
 #include <stdarg.h>
 #include <errno.h>
 
@@ -204,6 +205,7 @@ static struct {
 };
 void handleConfigPair(char* kv);
 void readConfig(FILE* f);
+extern bool Autoboot;	// started with a game (below)
 void writeConfig(FILE* f);
 int checkBiosExists(int testDevice);
 
@@ -344,6 +346,13 @@ void loadSettings(int argc, char *argv[])
 	int i;
 	for(i=1; i<argc; ++i){
 		handleConfigPair(argv[i]);
+	}
+	// Started by a loader (WiiFlow) with a game: saves and save states go to the USB drive, kept
+	// with the console's other saves. It is mounted when the game loads (fileBrowser_libfat_init),
+	// not here: mounted this early, building the menu crashed.
+	if(Autoboot) {
+		nativeSaveDevice = NATIVESAVEDEVICE_USB;
+		saveStateDevice = SAVESTATEDEVICE_USB;
 	}
 #endif
 	iUseDither = ditherMode;

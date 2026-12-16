@@ -88,7 +88,15 @@ fileBrowser_file saveDir_libfat_Default =
 	 };
 
 fileBrowser_file saveDir_libfat_USB =
-	{ "usb:/wiisxrx/saves",
+	{ "usb:/PS1/saves",	// on the drive, named for the console like the other emulators'
+	  0,
+	  0,
+	  0,
+	  FILE_BROWSER_ATTR_DIR
+	 };
+
+fileBrowser_file saveStatesDir_libfat_USB =
+	{ "usb:/PS1/savestates",
 	  0,
 	  0,
 	  0,
@@ -328,6 +336,14 @@ int fileBrowser_libfat_writeFile(fileBrowser_file* file, void* buffer, unsigned 
 	- returns 0 on device not present/error
 	- returns 1 on ok
 */
+/* the folders saves and save states are written to: nothing else makes them, and writes fail
+   without them */
+static void makeUsbFolders(void){
+	mkdir("usb:/PS1", 0777);
+	mkdir("usb:/PS1/saves", 0777);
+	mkdir("usb:/PS1/savestates", 0777);
+}
+
 int fileBrowser_libfat_init(fileBrowser_file* f){
 
 	if(!rThreadCreated) InitRemovalThread();
@@ -372,9 +388,19 @@ int fileBrowser_libfat_init(fileBrowser_file* f){
 		  usb->shutdown();
 		  usbNeedsUnmount=0;
 	  }
-		if(fatMountSimple ("usb", usb))
-		usbMounted = 1;
+		// a drive the loader just used can take a moment to answer again. A small cache (2 pages
+		// of 16 sectors, 16 KB, not libfat's default 128 KB): the heap is MEM1 only
+		// (MALLOC_MEM2 = 0) and has ~260 KB to spare once a game is loaded; the default cache
+		// left too little and games froze after the BIOS.
+		for(int tries = 0; tries < 12 && !usbMounted; tries++) {
+		  if(fatMount ("usb", usb, 0, 2, 16))
+			usbMounted = 1;
+		  else
+			usleep(250000);
+		}
 	  continueRemovalThread();
+	  if(usbMounted)
+		makeUsbFolders();
 	  return usbMounted;
 	}
 	else
