@@ -87,8 +87,11 @@ fileBrowser_file saveDir_libfat_Default =
 	  FILE_BROWSER_ATTR_DIR
 	 };
 
+/* the PS1 saves' folder on the USB drive: in WII SAVES, with the loader's (WiiFlow's) other saves */
+#define USB_SAVES_DIR "usb:/WII SAVES/PS1"
+
 fileBrowser_file saveDir_libfat_USB =
-	{ "usb:/PS1/saves",	// on the drive, named for the console like the other emulators'
+	{ USB_SAVES_DIR "/saves",	// on the drive, named for the console like the other emulators'
 	  0,
 	  0,
 	  0,
@@ -96,7 +99,7 @@ fileBrowser_file saveDir_libfat_USB =
 	 };
 
 fileBrowser_file saveStatesDir_libfat_USB =
-	{ "usb:/PS1/savestates",
+	{ USB_SAVES_DIR "/savestates",
 	  0,
 	  0,
 	  0,
@@ -339,9 +342,10 @@ int fileBrowser_libfat_writeFile(fileBrowser_file* file, void* buffer, unsigned 
 /* the folders saves and save states are written to: nothing else makes them, and writes fail
    without them */
 static void makeUsbFolders(void){
-	mkdir("usb:/PS1", 0777);
-	mkdir("usb:/PS1/saves", 0777);
-	mkdir("usb:/PS1/savestates", 0777);
+	mkdir("usb:/WII SAVES", 0777);
+	mkdir(USB_SAVES_DIR, 0777);
+	mkdir(USB_SAVES_DIR "/saves", 0777);
+	mkdir(USB_SAVES_DIR "/savestates", 0777);
 }
 
 int fileBrowser_libfat_init(fileBrowser_file* f){

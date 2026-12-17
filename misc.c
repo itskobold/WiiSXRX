@@ -544,8 +544,11 @@ static int SaveStateFile() {
 	if (filename == NULL) return 0;
 	
 #ifdef HW_RVL
-  snprintf(filename, 1024, "%s%s%s.st%u",(saveStateDevice==SAVESTATEDEVICE_USB)?"usb:":"sd:",
-                           statespath, CdromId, savestates_slot);
+  /* on the USB drive: its PS1/savestates folder (fileBrowser-libfat.c), which nothing else used */
+  if(saveStateDevice==SAVESTATEDEVICE_USB)
+    snprintf(filename, 1024, "%s/%s.st%u", saveStatesDir_libfat_USB.name, CdromId, savestates_slot);
+  else
+    snprintf(filename, 1024, "sd:%s%s.st%u", statespath, CdromId, savestates_slot);
 #else
   snprintf(filename, 1024, "sd:%s%s.st%u", statespath, CdromId, savestates_slot);
 #endif
@@ -634,8 +637,11 @@ static int LoadStateFile() {
 	filename = malloc(1024);
 	if (filename == NULL) return 0;
 #ifdef HW_RVL
-  snprintf(filename, 1024, "%s%s%s.st%u",(saveStateDevice==SAVESTATEDEVICE_USB)?"usb:":"sd:",
-                           statespath, CdromId, savestates_slot);
+  /* on the USB drive: its PS1/savestates folder (fileBrowser-libfat.c), which nothing else used */
+  if(saveStateDevice==SAVESTATEDEVICE_USB)
+    snprintf(filename, 1024, "%s/%s.st%u", saveStatesDir_libfat_USB.name, CdromId, savestates_slot);
+  else
+    snprintf(filename, 1024, "sd:%s%s.st%u", statespath, CdromId, savestates_slot);
 #else
   snprintf(filename, 1024, "sd:%s%s.st%u", statespath, CdromId, savestates_slot);
 #endif
