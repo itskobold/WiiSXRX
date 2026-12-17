@@ -16,7 +16,7 @@ int             iLeftXAVol  = 32767;
 int             iRightXAVol = 32767;
 
 // MIX XA 
-void MixXA(void)
+void MixXA(short *cdL, short *cdR)
 {
 	int i;
 	unsigned long XALastVal = 0;
@@ -27,20 +27,34 @@ void MixXA(void)
 	
 	for(i=0;i<NSSIZE && XAPlay!=XAFeed;i++)
 	{
+		short l, r;
 		XALastVal=*XAPlay++;
 		if(XAPlay==XAEnd) XAPlay=XAStart;
-		(*ssuml++)+=(((short)(XALastVal&0xffff))       * leftvol)/32768;
-		(*ssumr++)+=(((short)((XALastVal>>16)&0xffff)) * rightvol)/32768;
+		l = (short)(XALastVal&0xffff);
+		r = (short)((XALastVal>>16)&0xffff);
+		if(cdL) cdL[i] = l;
+		if(cdR) cdR[i] = r;
+		(*ssuml++)+=(l * leftvol)/32768;
+		(*ssumr++)+=(r * rightvol)/32768;
 	}
 	
 	if(XAPlay==XAFeed && XARepeat)
 	{
+		short l = (short)(XALastVal&0xffff);
+		short r = (short)((XALastVal>>16)&0xffff);
 		XARepeat--;
 		for(;i<NSSIZE;i++)
 		{
-			(*ssuml++)+=(((short)(XALastVal&0xffff))       * leftvol)/32768;
-			(*ssumr++)+=(((short)((XALastVal>>16)&0xffff)) * rightvol)/32768;
+			if(cdL) cdL[i] = l;
+			if(cdR) cdR[i] = r;
+			(*ssuml++)+=(l * leftvol)/32768;
+			(*ssumr++)+=(r * rightvol)/32768;
 		}
+	}
+	for(;i<NSSIZE;i++)
+	{
+		if(cdL) cdL[i] = 0;
+		if(cdR) cdR[i] = 0;
 	}
 }
 

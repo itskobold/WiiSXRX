@@ -69,6 +69,7 @@ unsigned short  spuCtrl=0;                             // some vars to store psx
 unsigned short  spuStat=0;
 unsigned short  spuIrq=0;             
 unsigned long   spuAddr=0;                             // address into spu mem
+static unsigned int capturePos=0;                      // 0..511 sample index in 0x0000..0x0fff capture buffers
 int             bEndThread=0;                          // thread handlers
 int             bSpuInit=0;
 int             bSPUIsOpen=0;
@@ -79,6 +80,35 @@ int iFMod[NSSIZE];
 short * pS;
 
 extern void FRAN_SPU_writeRegister(unsigned long reg, unsigned short val);
+
+/* Advance the 512-sample (0x400-byte) SPU capture ring buffers (0x0000..0x03FF
+ * CD-L, 0x0400..0x07FF CD-R, 0x0800..0x0BFF Voice 1, 0x0C00..0x0FFF Voice 3),
+ * update SPUSTAT bit 11 (capture half), and fire SPU IRQ9 if pSpuIrq falls
+ * within the capture range and is crossed. */
+static void AdvanceCapture(const short *cdL, const short *cdR, int nsamples)
+{
+	unsigned int oldPos = capturePos;
+	if (cdL && cdR) {
+		int i;
+		for (i = 0; i < nsamples; i++) {
+			unsigned int idx = (oldPos + (unsigned int)i) & 511;
+			spuMem[idx]       = HOST2LE16((unsigned short)cdL[i]);
+			spuMem[512 + idx] = HOST2LE16((unsigned short)cdR[i]);
+		}
+	}
+	capturePos = (oldPos + (unsigned int)nsamples) & 511;
+	if (capturePos & 256) spuStat |= 0x0800;
+	else                  spuStat &= ~0x0800;
+
+	if (irqCallback && (spuCtrl & 0x40) &&
+	    pSpuIrq >= spuMemC && pSpuIrq < spuMemC + 0x1000) {
+		unsigned int irqSample = (((unsigned long)(pSpuIrq - spuMemC)) & 0x3fe) >> 1;
+		if (nsamples >= 512 || ((irqSample - oldPos) & 511) < (unsigned int)nsamples) {
+			spuStat |= 0x40;
+			irqCallback();
+		}
+	}
+}
 
 // START SOUND... called by main thread to setup a new sound on a channel
 void StartSound(SPUCHAN * pChannel)
@@ -239,13 +269,14 @@ void SPU_async_1ms(SPUCHAN * pChannel,int *SSumL, int *SSumR, int *iFMod)
 					}     
 					
 					// irq check
-					if((u32)irqCallback && (spuCtrl&0x40))         // some callback and irq active?
+					if(irqCallback && (spuCtrl&0x40))         // some callback and irq active?
 					{
-						if((pSpuIrq >  start-16 &&              // irq address reached?
-								pSpuIrq <= start) ||
+						if((pSpuIrq >= start-16 &&              // irq address reached?
+								pSpuIrq < start) ||
 								((flags&1) &&                        // special: irq on looping addr, when stop/loop flag is set 
-										(pSpuIrq >  pChannel->pLoop-16 &&
-												pSpuIrq <= pChannel->pLoop)))
+										pChannel->pLoop != NULL &&
+										(pSpuIrq >= pChannel->pLoop &&
+												pSpuIrq < pChannel->pLoop + 16)))
 						{
 							pChannel->iIrqDone=1;                 // -> debug flag
 							spuStat|=0x40;                        // IRQ9 flag
@@ -304,8 +335,15 @@ void SPU_async_1ms(SPUCHAN * pChannel,int *SSumL, int *SSumR, int *iFMod)
 	
 	// here we have another 1 ms of sound data
 	
-	// Mix XA
-	if(XAPlay!=XAFeed || XARepeat) MixXA();
+	// Mix XA and advance the SPU CD capture buffers / capture IRQ9
+	if(XAPlay!=XAFeed || XARepeat) {
+		short cdL[NSSIZE], cdR[NSSIZE];
+		MixXA(cdL, cdR);
+		AdvanceCapture(cdL, cdR, NSSIZE);
+	} else {
+		static const short zeroBuf[NSSIZE];
+		AdvanceCapture(zeroBuf, zeroBuf, NSSIZE);
+	}
 	
 	if(iDisStereo) {
 		// Mono Mix
@@ -340,17 +378,22 @@ void SPU_async_1ms(SPUCHAN * pChannel,int *SSumL, int *SSumR, int *iFMod)
 
 void FRAN_SPU_async(unsigned long cycle)
 {
-	if( iSoundMuted > 0 ) return;
-	if(SoundGetBytesBuffered() > 8*1024) return;
+	/* called every two frames: NTSC 2 x 16 ms, PAL 2 x 20 ms */
+	int t=(Config.PsxType ? 40 : 32);
+	if( iSoundMuted > 0 || SoundGetBytesBuffered() > 8*1024 ) {
+		AdvanceCapture(NULL, NULL, t * NSSIZE);
+		return;
+	}
 	if(iSpuAsyncWait)
 	{
 		iSpuAsyncWait++;
-		if(iSpuAsyncWait<=64) return;
+		if(iSpuAsyncWait<=64) {
+			AdvanceCapture(NULL, NULL, t * NSSIZE);
+			return;
+		}
 		iSpuAsyncWait=0;
 	}
 	int i;
-	/* called every two frames: NTSC 2 x 16 ms, PAL 2 x 20 ms */
-	int t=(Config.PsxType ? 40 : 32);
 	if (!pSpuBuffer) return;
 	for (i=0;i<t;i++)
 		SPU_async_1ms(s_chan,SSumL,SSumR,iFMod); // Calculates 1 ms of sound
@@ -388,6 +431,7 @@ s32 FRAN_SPU_open(void)
 	iUseXA=1;
 	spuIrq=0;                       
 	spuAddr=0;
+	capturePos=0;
 	bEndThread=0;
 	spuMemC=(unsigned char *)spuMem;      
 	pMixIrq=0;

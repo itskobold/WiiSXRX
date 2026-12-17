@@ -366,6 +366,6 @@ extern int           iRightXAVol;
 extern int MixADSR(SPUCHAN *ch);
 extern unsigned long SoundGetBytesBuffered(void);
 extern void FeedXA(xa_decode_t *xap);
-extern void MixXA(void);
+extern void MixXA(short *cdL, short *cdR);
 
 #endif

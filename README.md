@@ -34,17 +34,6 @@ All downloads can be found here:
 
 https://github.com/niuus/wiisxrx/releases
 
-## Known issues in this fork (2026-12-16)
-
-There are game compatibility issues that still need to be ironed out:
-
-- Some games freeze at a splash screen right after the BIOS (for example a publisher's "presents"
-  screen). Crash Bash (USA) does this. The emulator itself keeps running; only the game stops.
-- It isn't caused by the memory card or USB save changes: it happens with saves on the SD card,
-  without the USB drive mounted, and in the builds from before those changes (Dec 11 and Dec 15).
-- Not investigated yet. Likely suspects are the streamed disc audio/video (XA, CD audio, STR)
-  and CD-ROM timing.
-
 ## Reporting Bugs
 
 Don't report bugs related to specific games. Only bugs related to the emulator. Please note that i am not affiliated with PCSX or any of its forks, so mentioning me or WiiSXRX is unnecessary and unadvised, to avoid confusion.

@@ -593,6 +593,15 @@ void cdrInterrupt() {
 		case CdlTest:
         	cdr.Stat = Acknowledge;
         	switch (cdr.Param[0]) {
+        	    case 0x04: // Start SCEx reading and reset counters (anti-modchip)
+					SetResultSize(1);
+					cdr.Result[0] = cdr.StatP;
+					break;
+				case 0x05: // Read SCEx counters: (total, success) = (0, 0) (no modchip)
+					SetResultSize(2);
+					cdr.Result[0] = 0;
+					cdr.Result[1] = 0;
+					break;
         	    case 0x20: // System Controller ROM Version
 					SetResultSize(4);
 					memcpy(cdr.Result, Test20, 4);
