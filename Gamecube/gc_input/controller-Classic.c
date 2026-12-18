@@ -96,11 +96,9 @@ static button_t analog_sources[] = {
 	{ 1, R_STICK_AS_ANALOG,  "Right Stick" },
 };
 
+// The menu opens only with Home (PS on a DS4): no other combo to pick
 static button_t menu_combos[] = {
-	{ 0, CLASSIC_CTRL_BUTTON_PLUS|CLASSIC_CTRL_BUTTON_B, "Plus+B" },
-	{ 1, CLASSIC_CTRL_BUTTON_ZL|CLASSIC_CTRL_BUTTON_ZR, "ZL+ZR" },
-	{ 2, CLASSIC_CTRL_BUTTON_HOME, "Home" },
-	{ 3, CLASSIC_CTRL_BUTTON_PLUS|CLASSIC_CTRL_BUTTON_MINUS, "+ & -" },
+	{ 0, CLASSIC_CTRL_BUTTON_HOME, "Home" },
 };
 
 
@@ -220,7 +218,7 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 	// DS4 under fakemote) always opens the menu, on the Classic Controller
 	// or on the Wii Remote it's plugged into.
 	if(wpad->btns_h & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) return 1;
-	return isHeld(config->exit) ? 0 : 1;
+	return 0;
 }
 
 static void pause(int Control){
@@ -277,7 +275,7 @@ controller_t controller_Classic =
 	    .SELECT     = &buttons[14], // -
 	    .analogL    = &analog_sources[0], // Left Stick
 	    .analogR    = &analog_sources[1], // Right stick
-	    .exit       = &menu_combos[2], // Home
+	    .exit       = &menu_combos[0], // Home
 	    .invertedYL = 0,
 	    .invertedYR = 0,
 	  }

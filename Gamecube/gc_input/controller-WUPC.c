@@ -78,11 +78,9 @@ static button_t analog_sources[] = {
 		{ 1, R_STICK_AS_ANALOG, "Right Stick" },
 };
 
+// The menu opens only with Home: no other combo to pick
 static button_t menu_combos[] = {
-		{ 0, WPAD_CLASSIC_BUTTON_PLUS|WPAD_CLASSIC_BUTTON_B, "Plus+B" },
-		{ 1, WPAD_CLASSIC_BUTTON_PLUS|WPAD_CLASSIC_BUTTON_MINUS, "Plus+Minus" },
-		{ 2, WPAD_CLASSIC_BUTTON_HOME, "Home" },
-		{ 3, WPAD_CLASSIC_BUTTON_ZL|WPAD_CLASSIC_BUTTON_ZR, "ZL+ZR" },
+		{ 0, WPAD_CLASSIC_BUTTON_HOME, "Home" },
 };
 
 static void pause(int Control){
@@ -198,7 +196,7 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config)
 
 	// Return 1 if the exit button(s) are pressed. Home always opens the menu.
 	if(b & WPAD_CLASSIC_BUTTON_HOME) return 1;
-	return isHeld(config->exit) ? 0 : 1;
+	return 0;
 }
 
 static void refreshAvailable(void);
@@ -239,7 +237,7 @@ controller_t controller_WiiUPro =
 		.SELECT = &buttons[14], // -
 		.analogL = &analog_sources[0], // Left Stick
 		.analogR = &analog_sources[1], // Right stick
-		.exit = &menu_combos[2], // Home
+		.exit = &menu_combos[0], // Home
 		.invertedYL = 0,
 		.invertedYR = 0,
 	}

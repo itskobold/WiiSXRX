@@ -225,7 +225,7 @@ static char FRAME_STRINGS[56][24] =
 	  "Analog",
 	  "Save button configs",
 	  "Auto Load slot:",
-	  "Default",
+	  "Last used",
 	//Strings for Audio tab (starting at FRAME_STRINGS[43]) ..was[47]
 	  "Disable audio",
 	  "Disable XA",
@@ -1212,7 +1212,7 @@ void Func_SaveButtonsUSB()
 void Func_SetButtonLoad()
 {
 	if (loadButtonSlot == LOADBUTTON_DEFAULT)
-		strcpy(FRAME_STRINGS[42], "Default");
+		strcpy(FRAME_STRINGS[42], "Last used"); // the mappings in use when it last ran
 	else
 		sprintf(FRAME_STRINGS[42], "Slot %d", loadButtonSlot+1);
 }

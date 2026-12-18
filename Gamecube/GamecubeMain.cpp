@@ -341,6 +341,9 @@ void loadSettings(int argc, char *argv[])
 #endif //HW_RVL
 		}
 	}
+	// Load Button Slot "Last used" (the default): the mappings in use when it last ran
+	if(loadButtonSlot == LOADBUTTON_DEFAULT)
+		load_controls_in_use(argc && argv[0][0] == 'u');
 #ifdef HW_RVL
 	// Handle options passed in through arguments
 	int i;
@@ -526,6 +529,7 @@ int main(int argc, char *argv[])
 	WPAD_Init();
 #endif
 
+	init_controller_ts(); // the default mappings: loadSettings reads the saved ones over them
 	loadSettings(argc, argv);
 
 	control_info_init(); //Perform controller auto assignment at least once at startup.

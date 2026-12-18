@@ -94,9 +94,9 @@ static button_t analog_sources_wm[] = {
 	{ 3, NO_ANALOG,          "None" },
 };
 
+// The menu opens only with Home (PS on a DS4): no other combo to pick
 static button_t menu_combos[] = {
-	{ 0, WPAD_BUTTON_1|WPAD_BUTTON_2, "1+2" },
-	{ 1, WPAD_BUTTON_PLUS|WPAD_BUTTON_MINUS, "+&-" },
+	{ 0, WPAD_BUTTON_HOME, "Home" },
 };
 
 static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
@@ -181,7 +181,7 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
 	// Return 1 if the exit button(s) are pressed. Home (the PS button of a
 	// DS4 under fakemote) always opens the menu.
 	if(wpad->btns_h & WPAD_BUTTON_HOME) return 1;
-	return isHeld(config->exit) ? 0 : 1;
+	return 0;
 }
 
 static int checkType(int Control, int type){
@@ -317,7 +317,7 @@ controller_t controller_Wiimote =
 	    .SELECT     = &buttons[0],  // None
 	    .analogL    = &analog_sources_wm[0], // Tilt
 	    .analogR    = &analog_sources_wm[3], // None
-	    .exit       = &menu_combos[1], // +&-
+	    .exit       = &menu_combos[0], // Home
 	    .invertedYL = 0,
 	    .invertedYR = 0,
 	  }
@@ -353,11 +353,11 @@ controller_t controller_WiimoteNunchuk =
 	    .DR         = &buttons[0],  // None
 	    .DU         = &buttons[0],  // None
 	    .DD         = &buttons[0],  // None
-	    .START      = &buttons[8],  // -
-	    .SELECT     = &buttons[7],  // +
+	    .START      = &buttons[7],  // +
+	    .SELECT     = &buttons[8],  // -
 	    .analogL    = &analog_sources_wmn[0], // Nunchuck
 	    .analogR    = &analog_sources_wmn[1], // IR
-	    .exit       = &menu_combos[0], // 1+2
+	    .exit       = &menu_combos[0], // Home
 	    .invertedYL = 0,
 	    .invertedYR = 0,
 	  }

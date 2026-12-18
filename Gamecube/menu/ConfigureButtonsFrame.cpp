@@ -658,6 +658,7 @@ void Func_ToggleButtonR3()
 
 void Func_ReturnFromConfigureButtonsFrame()
 {
+	save_controls_in_use(); // kept for the next start
 	menu::Gui::getInstance().menuLogo->setVisible(true);
 	pMenuContext->setActiveFrame(MenuContext::FRAME_SETTINGS,SettingsFrame::SUBMENU_INPUT);
 }

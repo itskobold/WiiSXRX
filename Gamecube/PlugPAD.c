@@ -76,8 +76,8 @@ controller_t* controller_ts[num_controller_t] =
 		virtualControllers[Control].number, ## args)
 
 void control_info_init(void){
-	//Call once during emulator start to auto assign controllers
-	init_controller_ts();
+	//Call once during emulator start to auto assign controllers (after
+	//init_controller_ts() and loadSettings(): the defaults, then the saved mappings)
 	auto_assign_controllers();
 }
 
@@ -228,7 +228,9 @@ void rumble_player(int Control, int rumble){
 		controller_GC.rumble(gc, rumble);
 }
 
-int load_configurations(FILE* f, controller_t* controller){
+// Reads the four mappings save_mappings() wrote; 0 (and slots untouched) if the
+// file is short, for another controller or another version
+static int read_mappings(FILE* f, controller_t* controller, controller_config_t* out){
 	int i;
 	char magic[4] = { 
 		'W', 'X', controller->identifier, CONTROLLER_CONFIG_VERSION
@@ -296,7 +298,13 @@ int load_configurations(FILE* f, controller_t* controller){
 	// keep the current mappings if the file was truncated
 	if(!ok)
 		return 0;
-	memcpy(controller->config_slot, slots, sizeof(slots));
+	memcpy(out, slots, sizeof(slots));
+	return 1;
+}
+
+int load_configurations(FILE* f, controller_t* controller){
+	if(!read_mappings(f, controller, controller->config_slot))
+		return 0;
 
 	if ((unsigned char)loadButtonSlot < 4) {   // LOADBUTTON_DEFAULT keeps the defaults
 		int j;
@@ -309,7 +317,7 @@ int load_configurations(FILE* f, controller_t* controller){
 	return 1;
 }
 
-void save_configurations(FILE* f, controller_t* controller){
+static void save_mappings(FILE* f, controller_t* controller, controller_config_t* slots){
 	int i;
 	char magic[4] = { 
 		'W', 'X', controller->identifier, CONTROLLER_CONFIG_VERSION
@@ -317,32 +325,63 @@ void save_configurations(FILE* f, controller_t* controller){
 	fwrite(magic, 1, 4, f);
 	
 	for(i=0; i<4; ++i){
-		fwrite(&controller->config_slot[i].SQU->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].CRO->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].CIR->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].TRI->index, 4, 1, f);
+		fwrite(&slots[i].SQU->index, 4, 1, f);
+		fwrite(&slots[i].CRO->index, 4, 1, f);
+		fwrite(&slots[i].CIR->index, 4, 1, f);
+		fwrite(&slots[i].TRI->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].R1->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].L1->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].R2->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].L2->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].R3->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].L3->index, 4, 1, f);
+		fwrite(&slots[i].R1->index, 4, 1, f);
+		fwrite(&slots[i].L1->index, 4, 1, f);
+		fwrite(&slots[i].R2->index, 4, 1, f);
+		fwrite(&slots[i].L2->index, 4, 1, f);
+		fwrite(&slots[i].R3->index, 4, 1, f);
+		fwrite(&slots[i].L3->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].DL->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].DR->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].DU->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].DD->index, 4, 1, f);
+		fwrite(&slots[i].DL->index, 4, 1, f);
+		fwrite(&slots[i].DR->index, 4, 1, f);
+		fwrite(&slots[i].DU->index, 4, 1, f);
+		fwrite(&slots[i].DD->index, 4, 1, f);
 		
-		fwrite(&controller->config_slot[i].START->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].SELECT->index, 4, 1, f);
+		fwrite(&slots[i].START->index, 4, 1, f);
+		fwrite(&slots[i].SELECT->index, 4, 1, f);
 				
-		fwrite(&controller->config_slot[i].analogL->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].analogR->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].exit->index, 4, 1, f);
-		fwrite(&controller->config_slot[i].invertedYL, 4, 1, f);
-		fwrite(&controller->config_slot[i].invertedYR, 4, 1, f);
+		fwrite(&slots[i].analogL->index, 4, 1, f);
+		fwrite(&slots[i].analogR->index, 4, 1, f);
+		fwrite(&slots[i].exit->index, 4, 1, f);
+		fwrite(&slots[i].invertedYL, 4, 1, f);
+		fwrite(&slots[i].invertedYR, 4, 1, f);
 	}
+}
+
+void save_configurations(FILE* f, controller_t* controller){
+	save_mappings(f, controller, controller->config_slot);
+}
+
+// The mappings in use, kept between starts (Load Button Slot "Last used"): every
+// controller type's four, one after another, in controller_ts order
+static char controls_in_use_usb; // the settings came from the USB drive
+
+void load_controls_in_use(int usb){
+	int i;
+	controls_in_use_usb = usb;
+	FILE* f = fopen(usb ? "usb:/wiisxrx/controls.cfg" : "sd:/wiisxrx/controls.cfg", "rb");
+	if(!f) return;
+	for(i=0; i<num_controller_t; ++i){
+		controller_config_t in_use[4];
+		if(!read_mappings(f, controller_ts[i], in_use))
+			break; // the rest keep their defaults
+		memcpy(controller_ts[i]->config, in_use, sizeof(in_use));
+	}
+	fclose(f);
+}
+
+void save_controls_in_use(void){
+	int i;
+	FILE* f = fopen(controls_in_use_usb ? "usb:/wiisxrx/controls.cfg" : "sd:/wiisxrx/controls.cfg", "wb");
+	if(!f) return;
+	for(i=0; i<num_controller_t; ++i)
+		save_mappings(f, controller_ts[i], controller_ts[i]->config);
+	fclose(f);
 }
 
 long PAD__init(long flags) {
