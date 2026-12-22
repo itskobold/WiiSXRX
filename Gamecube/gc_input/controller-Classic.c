@@ -31,6 +31,7 @@
 #include <wiiuse/wpad.h>
 #include "controller.h"
 #include "../wiiSXconfig.h"
+#include "../wfctl.h"
 
 #ifndef PI
 #define PI 3.14159f
@@ -296,5 +297,16 @@ static void refreshAvailable(void){
 		} else
 			controller_Classic.available[i] = 0;
 	}
+}
+
+unsigned int wfctl_mask_Classic(int b, int together){
+	static const unsigned int mask[] = { // C_A .. C_RS_RIGHT
+		CLASSIC_CTRL_BUTTON_A, CLASSIC_CTRL_BUTTON_B, CLASSIC_CTRL_BUTTON_X, CLASSIC_CTRL_BUTTON_Y,
+		CLASSIC_CTRL_BUTTON_FULL_L, CLASSIC_CTRL_BUTTON_FULL_R, CLASSIC_CTRL_BUTTON_ZL, CLASSIC_CTRL_BUTTON_ZR,
+		CLASSIC_CTRL_BUTTON_PLUS, CLASSIC_CTRL_BUTTON_MINUS, CLASSIC_CTRL_BUTTON_HOME,
+		CLASSIC_CTRL_BUTTON_UP, CLASSIC_CTRL_BUTTON_DOWN, CLASSIC_CTRL_BUTTON_LEFT, CLASSIC_CTRL_BUTTON_RIGHT,
+		R_STICK_U, R_STICK_D, R_STICK_L, R_STICK_R,
+	};
+	return (b >= WFB_C_A && b <= WFB_C_RS_RIGHT) ? mask[b - WFB_C_A] : 0;
 }
 #endif

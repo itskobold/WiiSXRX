@@ -30,6 +30,7 @@
 #include <ogc/lwp_watchdog.h>
 #include "controller.h"
 #include "../wiiSXconfig.h"
+#include "../wfctl.h"
 
 enum {
 	ANALOG_AS_ANALOG = 1, C_STICK_AS_ANALOG = 2,
@@ -341,4 +342,22 @@ static void refreshAvailable(void){
 	int i;
 	for(i=0; i<4; ++i)
 		controller_GC.available[i] = (gc_connected & (1<<i));
+}
+
+// Alone, Start and Z go through the Start + Z filter (as the defaults have them), and L and R
+// don't count while Z is held (L + Z, R + Z are L2, R2); held together with another button as
+// one input, each is the button itself
+unsigned int wfctl_mask_GC(int b, int together){
+	static const unsigned int mask[] = { // G_A .. G_C_RIGHT
+		PAD_BUTTON_A, PAD_BUTTON_B, PAD_BUTTON_X, PAD_BUTTON_Y, 0, 0, 0, 0,
+		PAD_BUTTON_UP, PAD_BUTTON_DOWN, PAD_BUTTON_LEFT, PAD_BUTTON_RIGHT,
+		C_STICK_U, C_STICK_D, C_STICK_L, C_STICK_R,
+	};
+	switch(b){
+	case WFB_G_Z:     return together ? PAD_TRIGGER_Z : Z_ALONE;
+	case WFB_G_L:     return together ? PAD_TRIGGER_L : PAD_TRIGGER_L|PAD_TRIGGER_Z_UP;
+	case WFB_G_R:     return together ? PAD_TRIGGER_R : PAD_TRIGGER_R|PAD_TRIGGER_Z_UP;
+	case WFB_G_START: return together ? PAD_BUTTON_START : START_HELD_BACK;
+	}
+	return (b >= WFB_G_A && b <= WFB_G_C_RIGHT) ? mask[b - WFB_G_A] : 0;
 }

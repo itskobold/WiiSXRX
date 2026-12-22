@@ -41,6 +41,7 @@
 #include "gc_input/controller.h"
 #include "wiiSXconfig.h"
 #include "PadSSSPSX.h"
+#include "wfctl.h"
 
 PadDataS lastport1;
 PadDataS lastport2;
@@ -184,6 +185,78 @@ static void pick_stick(u8* x, u8* y, u8 ox, u8 oy){
 	if(od > d){ *x = ox; *y = oy; }
 }
 
+#if defined(WII) && !defined(NO_BT)
+// WiiFlow's mappings for this game (wfctl.h): for each controller it gave a scheme for, what each
+// PlayStation button is on. read_player reads such a controller through a copy of its mapping with
+// these buttons in; the mappings themselves, which are saved, stay as they are.
+static const char *const game_inputs[] = {
+	"cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2",
+	"start", "select", "up", "down", "left", "right" };
+#define GAME_INPUTS (sizeof(game_inputs) / sizeof(game_inputs[0]))
+enum { GAME_CLASSIC, GAME_NUNCHUK, GAME_GC, GAME_TYPES };
+static struct {
+	int set;
+	button_t btn[GAME_INPUTS];
+} game_ctl[GAME_TYPES];
+
+static unsigned int game_mask(int type, int b, int together){
+	if(b == WFB_NONE) return 0;
+	return type == GAME_CLASSIC ? wfctl_mask_Classic(b, together)
+	     : type == GAME_NUNCHUK ? wfctl_mask_WiimoteNunchuk(b, together)
+	                            : wfctl_mask_GC(b, together);
+}
+
+static void game_controls_add(void* ctx, int scheme, const char* input, const wfctl_buttons* btns){
+	int type = scheme == WFCTL_CLASSIC ? GAME_CLASSIC : scheme == WFCTL_NUNCHUK ? GAME_NUNCHUK
+	         : scheme == WFCTL_GAMECUBE ? GAME_GC : -1;
+	int i, k;
+	unsigned int m;
+	if(type < 0) return;
+	if(!game_ctl[type].set){
+		// a scheme is complete: what it leaves out has no button (a mask never all held)
+		game_ctl[type].set = 1;
+		for(k=0; k<(int)GAME_INPUTS; ++k){
+			game_ctl[type].btn[k].index = 0;
+			game_ctl[type].btn[k].mask = ~0;
+			game_ctl[type].btn[k].name = "WiiFlow";
+		}
+	}
+	i = wfctl_lookup(input, strlen(input), game_inputs, GAME_INPUTS);
+	if(i < 0) return;
+	if(btns->both && btns->b[1] != WFB_NONE){
+		unsigned int a = game_mask(type, btns->b[0], 1), b = game_mask(type, btns->b[1], 1);
+		m = (a && b) ? a | b : 0;
+	} else // one button, or either of two: the first (a mask here is all held, never either)
+		m = game_mask(type, btns->b[0], 0);
+	game_ctl[type].btn[i].mask = m ? m : ~0;
+}
+
+void load_game_controls(int argc, char *argv[]){
+	wfctl_read(argc, argv, game_controls_add, NULL);
+}
+
+// The mapping to read a controller of this type with: base, or a copy (in tmp) with WiiFlow's
+// buttons in
+static controller_config_t* game_config(controller_t* type, controller_config_t* base, controller_config_t* tmp){
+	int t = type == &controller_Classic ? GAME_CLASSIC : type == &controller_WiimoteNunchuk ? GAME_NUNCHUK
+	      : type == &controller_GC ? GAME_GC : -1;
+	button_t* b;
+	if(t < 0 || !game_ctl[t].set || !base) return base;
+	b = game_ctl[t].btn;
+	*tmp = *base;
+	tmp->CRO = &b[0];  tmp->CIR = &b[1];  tmp->SQU = &b[2];  tmp->TRI = &b[3];
+	tmp->L1 = &b[4];   tmp->R1 = &b[5];   tmp->L2 = &b[6];   tmp->R2 = &b[7];
+	tmp->START = &b[8]; tmp->SELECT = &b[9];
+	tmp->DU = &b[10];  tmp->DD = &b[11];  tmp->DL = &b[12];  tmp->DR = &b[13];
+	return tmp;
+}
+#else
+void load_game_controls(int argc, char *argv[]){ }
+static controller_config_t* game_config(controller_t* type, controller_config_t* base, controller_config_t* tmp){
+	return base;
+}
+#endif
+
 // Player Control's input: its controller's, and its companion GameCube
 // pad's on top. Returns nonzero when either asks to leave the game.
 int read_player(int Control, BUTTONS* keys){
@@ -193,13 +266,15 @@ int read_player(int Control, BUTTONS* keys){
 	keys->btns.All = 0xFFFF;
 	keys->leftStickX = keys->leftStickY = keys->rightStickX = keys->rightStickY = 128;
 
+	controller_config_t game;
 	if(virtualControllers[Control].inUse && virtualControllers[Control].control)
 		stop_requested |= virtualControllers[Control].control->GetKeys(
-			virtualControllers[Control].number, keys, virtualControllers[Control].config);
+			virtualControllers[Control].number, keys,
+			game_config(virtualControllers[Control].control, virtualControllers[Control].config, &game));
 
 	if(gc >= 0){
 		BUTTONS pad;
-		stop_requested |= controller_GC.GetKeys(gc, &pad, &controller_GC.config[Control]);
+		stop_requested |= controller_GC.GetKeys(gc, &pad, game_config(&controller_GC, &controller_GC.config[Control], &game));
 		keys->btns.All &= pad.btns.All; // pressed is 0
 		pick_stick(&keys->leftStickX, &keys->leftStickY, pad.leftStickX, pad.leftStickY);
 		pick_stick(&keys->rightStickX, &keys->rightStickY, pad.rightStickX, pad.rightStickY);

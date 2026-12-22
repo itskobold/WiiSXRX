@@ -57,6 +57,7 @@ extern "C" {
 #include "fileBrowser/fileBrowser-SMB.h"
 #include "gc_input/controller.h"
 }
+#include "wfctl.h"
 
 
 #ifdef WII
@@ -348,8 +349,11 @@ void loadSettings(int argc, char *argv[])
 	// Handle options passed in through arguments
 	int i;
 	for(i=1; i<argc; ++i){
-		handleConfigPair(argv[i]);
+		if(!wfctl_is_arg(argv[i])) // (handleConfigPair cuts it at the ':')
+			handleConfigPair(argv[i]);
 	}
+	// WiiFlow's mappings for this game, if it passed them
+	load_game_controls(argc, argv);
 	// Started by a loader (WiiFlow) with a game: saves and save states go to the USB drive, kept
 	// with the console's other saves. It is mounted when the game loads (fileBrowser_libfat_init),
 	// not here: mounted this early, building the menu crashed.

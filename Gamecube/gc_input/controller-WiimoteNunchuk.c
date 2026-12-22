@@ -29,6 +29,7 @@
 #include <wiiuse/wpad.h>
 #include "controller.h"
 #include "../wiiSXconfig.h"
+#include "../wfctl.h"
 
 #ifndef PI
 #define PI 3.14159f
@@ -377,5 +378,14 @@ static void refreshAvailableWMN(void){
 	for(i=0; i<4; ++i){
 		availableWMN(i);
 	}
+}
+
+unsigned int wfctl_mask_WiimoteNunchuk(int b, int together){
+	static const unsigned int mask[] = { // W_A .. N_Z, the Remote upright
+		WPAD_BUTTON_A, WPAD_BUTTON_B, WPAD_BUTTON_1, WPAD_BUTTON_2, WPAD_BUTTON_PLUS, WPAD_BUTTON_MINUS,
+		WPAD_BUTTON_HOME, WPAD_BUTTON_UP, WPAD_BUTTON_DOWN, WPAD_BUTTON_LEFT, WPAD_BUTTON_RIGHT,
+		WPAD_NUNCHUK_BUTTON_C, WPAD_NUNCHUK_BUTTON_Z,
+	};
+	return (b >= WFB_W_A && b <= WFB_N_Z) ? mask[b - WFB_W_A] : 0;
 }
 #endif
