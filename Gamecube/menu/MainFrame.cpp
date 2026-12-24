@@ -321,7 +321,7 @@ void Func_PlayGame()
 			if(menuButtonHeld(i)) buttonHeld++;
 #ifdef HW_RVL
 			WPADData* wiiPad = WPAD_Data(i);
-			if(wiiPad->err == WPAD_ERR_NONE && wiiPad->btns_h & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) buttonHeld++;
+			if(wiiPad->err == WPAD_ERR_NONE && wiiPad->btns_h & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A | WPAD_CLASSIC_BUTTON_B)) buttonHeld++;
 
 			WUPCData* data = WUPC_Data(i);
 			if (data != NULL && data->button & WPAD_CLASSIC_BUTTON_A) buttonHeld++;

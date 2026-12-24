@@ -170,8 +170,16 @@ void Focus::updateFocus()
 					focusDirection = DIRECTION_NONE;
 				}
 			}
-			if (currentButtonsDownWii & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) buttonsDown |= ACTION_SELECT;
-			if (currentButtonsDownWii & (WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_B)) buttonsDown |= ACTION_BACK;
+			if (wiiPad[i].exp.type == WPAD_EXP_CLASSIC)
+			{
+				if (currentButtonsDownWii & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_B)) buttonsDown |= ACTION_SELECT;
+				if (currentButtonsDownWii & (WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_A)) buttonsDown |= ACTION_BACK;
+			}
+			else
+			{
+				if (currentButtonsDownWii & WPAD_BUTTON_A) buttonsDown |= ACTION_SELECT;
+				if (currentButtonsDownWii & WPAD_BUTTON_B) buttonsDown |= ACTION_BACK;
+			}
 			if (freezeAction)
 			{
 				focusDirection = DIRECTION_NONE;
