@@ -179,13 +179,4 @@ void save_configurations(FILE*, controller_t*);
 void load_controls_in_use(int usb);
 void save_controls_in_use(void);
 
-// A game's mappings from WiiFlow (wfctl.h), for this session (PlugPAD.c): read_player reads the
-// controllers WiiFlow gave a scheme for through it, and their saved mappings stay as they are
-void load_game_controls(int argc, char *argv[]);
-// A WiiFlow button (WFB_*) as that controller's GetKeys sees it, alone or (together) held with
-// another as one input; 0 if it can't see it
-unsigned int wfctl_mask_Classic(int b, int together);
-unsigned int wfctl_mask_WiimoteNunchuk(int b, int together);
-unsigned int wfctl_mask_GC(int b, int together);
-
 #endif
