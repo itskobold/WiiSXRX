@@ -31,6 +31,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include "fileBrowser.h"
+#include "../wfctl.h"
 #include <sdcard/gcsd.h>
 
 extern BOOL hasLoadedROM;
@@ -87,8 +88,9 @@ fileBrowser_file saveDir_libfat_Default =
 	  FILE_BROWSER_ATTR_DIR
 	 };
 
-/* the PS1 saves' folder on the USB drive: in WII SAVES, with the loader's (WiiFlow's) other saves */
-#define USB_SAVES_DIR "usb:/WII SAVES/PS1"
+/* the PS1 saves' folder on the USB drive: in the folder of the user who is playing (WiiFlow's),
+   fileBrowser_libfat_setSavesRoot */
+#define USB_SAVES_DIR "usb:" WFSAVES_DEFAULT "/PS1"
 
 fileBrowser_file saveDir_libfat_USB =
 	{ USB_SAVES_DIR "/saves",	// on the drive, named for the console like the other emulators'
@@ -341,11 +343,23 @@ int fileBrowser_libfat_writeFile(fileBrowser_file* file, void* buffer, unsigned 
 */
 /* the folders saves and save states are written to: nothing else makes them, and writes fail
    without them */
+static char usbSavesRoot[sizeof("usb:") + WFSAVES_MAX] = "usb:" WFSAVES_DEFAULT;
+
 static void makeUsbFolders(void){
-	mkdir("usb:/WII SAVES", 0777);
-	mkdir(USB_SAVES_DIR, 0777);
-	mkdir(USB_SAVES_DIR "/saves", 0777);
-	mkdir(USB_SAVES_DIR "/savestates", 0777);
+	char ps1[sizeof(usbSavesRoot) + 8];
+	mkdir("usb:/WIIFLOW PROFILES", 0777);
+	mkdir(usbSavesRoot, 0777);
+	snprintf(ps1, sizeof(ps1), "%s/PS1", usbSavesRoot);
+	mkdir(ps1, 0777);
+	mkdir(saveDir_libfat_USB.name, 0777);
+	mkdir(saveStatesDir_libfat_USB.name, 0777);
+}
+
+/* root: wfctl_saves_root(). Before anything is saved or loaded */
+void fileBrowser_libfat_setSavesRoot(const char* root){
+	snprintf(usbSavesRoot, sizeof(usbSavesRoot), "usb:%s", root);
+	snprintf(saveDir_libfat_USB.name, sizeof(saveDir_libfat_USB.name), "%s/PS1/saves", usbSavesRoot);
+	snprintf(saveStatesDir_libfat_USB.name, sizeof(saveStatesDir_libfat_USB.name), "%s/PS1/savestates", usbSavesRoot);
 }
 
 int fileBrowser_libfat_init(fileBrowser_file* f){

@@ -495,6 +495,7 @@ int main(int argc, char *argv[])
 {
 	/* INITIALIZE */
 #ifdef HW_RVL
+	fileBrowser_libfat_setSavesRoot(wfctl_saves_root(argc, argv));
 	if(argc > 2 && argv[1] != NULL && argv[2] != NULL)
 	{
 		Autoboot = true;
