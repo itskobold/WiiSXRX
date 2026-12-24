@@ -149,7 +149,9 @@ static int _GetKeys(int Control, BUTTONS * Keys, controller_config_t* config,
 	inline void readSource(button_tp src, int* x, int* y){
 		*x = *y = 0;
 		if(src == NULL) return;
-		if(src->mask == NUNCHUK_AS_ANALOG){
+		if(src->mask == NUNCHUK_AS_ANALOG && wpad->exp.type != WPAD_EXP_NUNCHUK){
+			// a Remote alone: the stick stays centred
+		} else if(src->mask == NUNCHUK_AS_ANALOG){
 			*x = getStickValue(&wpad->exp.nunchuk.js, STICK_X, 127);
 			*y = getStickValue(&wpad->exp.nunchuk.js, STICK_Y, 127);
 		} else if(src->mask == IR_AS_ANALOG){
@@ -192,6 +194,11 @@ static int checkType(int Control, int type){
 
 	if(err != WPAD_ERR_NONE)
 		return -1;
+
+	// A Wii Remote alone is read as one with a Nunchuk nobody touches: WiiFlow has
+	// no page for it alone, so controller_Wiimote (held sideways) is never used
+	if(expType == WPAD_EXP_NONE)
+		expType = WPAD_EXP_NUNCHUK;
 	
 	switch(expType){
 	case WPAD_EXP_NONE:
@@ -232,6 +239,7 @@ static unsigned int getButtonsWM(WPADData* controller){
 
 static unsigned int getButtonsWMN(WPADData* controller){
 	unsigned int b = controller->btns_h;
+	if(controller->exp.type != WPAD_EXP_NUNCHUK) return b;
 	s8 stickX      = getStickValue(&controller->exp.nunchuk.js, STICK_X, 7);
 	s8 stickY      = getStickValue(&controller->exp.nunchuk.js, STICK_Y, 7);
 	

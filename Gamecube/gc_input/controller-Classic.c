@@ -135,12 +135,8 @@ static int available(int Control) {
 	} else {
 		controller_Classic.available[Control] = 0;
 		if(err == WPAD_ERR_NONE &&
-		   expType == WPAD_EXP_NUNCHUK){
+		   (expType == WPAD_EXP_NUNCHUK || expType == WPAD_EXP_NONE)){ // a Remote alone too
 			controller_WiimoteNunchuk.available[Control] = 1;
-		}
-		else if (err == WPAD_ERR_NONE &&
-		   expType == WPAD_EXP_NONE){
-			controller_Wiimote.available[Control] = 1;
 		}
 		return 0;
 	}
